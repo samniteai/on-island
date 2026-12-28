@@ -1,0 +1,182 @@
+#include "BoothPlayer.h"
+#include "BoothHaptics.h"
+#include "Misc/CommandLine.h"
+#include "Misc/Parse.h"
+#include "BoothDeck.h"
+#include "BoothFx.h"
+#include "BoothIntro.h"
+#include "BoothMenu.h"
+#include "BoothShots.h"
+#include "IslandCore.h"
+#include "Camera/CameraComponent.h"
+#include "Components/CapsuleComponent.h"
+#include "EnhancedInputComponent.h"
+#include "EnhancedInputSubsystems.h"
+#include "Engine/World.h"
+#include "Framework/Application/SlateApplication.h"
+#include "GameFramework/CharacterMovementComponent.h"
+#include "GameFramework/PlayerController.h"
+#include "HAL/IConsoleManager.h"
+#include "InputAction.h"
+#include "InputMappingContext.h"
+#include "InputModifiers.h"
+#include "Kismet/GameplayStatics.h"
+
+ABoothPlayer::ABoothPlayer()
+{
+	PrimaryActorTick.bCanEverTick = true;
+	GetCapsuleComponent()->InitCapsuleSize(24, 90);          // slim: the booth is tight
+	bUseControllerRotationYaw = true;
+	UCharacterMovementComponent* M = GetCharacterMovement();
+	M->MaxWalkSpeed = 160; M->BrakingDecelerationWalking = 900; M->MaxAcceleration = 900; M->MaxStepHeight = 34;      // the guests' deck is 30 cm above the booth floor
+	Camera = CreateDefaultSubobject<UCameraComponent>(TEXT("Camera")); Camera->SetupAttachment(RootComponent); Camera->SetUsingAbsoluteLocation(true); Camera->SetUsingAbsoluteRotation(true);
+	Camera->SetFieldOfView(88);
+	GetMesh()->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+}
+
+ABoothGameMode::ABoothGameMode() { DefaultPawnClass = ABoothPlayer::StaticClass(); HUDClass = ABoothHud::StaticClass(); }
+
+void ABoothPlayer::MakeInput()
+{
+	if (Map) return;
+	auto Act = [this](EInputActionValueType T) { UInputAction* A = NewObject<UInputAction>(this); A->ValueType = T; return A; };
+	Move = Act(EInputActionValueType::Axis2D); Look = Act(EInputActionValueType::Axis2D); StickLook = Act(EInputActionValueType::Axis2D); Skip = Act(EInputActionValueType::Axis1D); Swap = Act(EInputActionValueType::Axis1D);
+	for (TObjectPtr<UInputAction>* A : { &Fast, &Smoke, &Play, &Click, &Use, &One, &Two }) *A = Act(EInputActionValueType::Boolean);
+	Map = NewObject<UInputMappingContext>(this);
+	auto Key = [this](UInputAction* A, FKey K, bool bSwap, bool bNeg)
+	{
+		FEnhancedActionKeyMapping& E = Map->MapKey(A, K);
+		if (bSwap) E.Modifiers.Add(NewObject<UInputModifierSwizzleAxis>(Map));
+		if (bNeg) E.Modifiers.Add(NewObject<UInputModifierNegate>(Map));
+	};
+	Key(Move, EKeys::W, true, false); Key(Move, EKeys::S, true, true); Key(Move, EKeys::D, false, false); Key(Move, EKeys::A, false, true);
+	Key(Move, EKeys::Up, true, false); Key(Move, EKeys::Down, true, true); Key(Move, EKeys::Right, false, false); Key(Move, EKeys::Left, false, true);
+	Key(Move, EKeys::Gamepad_Left2D, false, false);
+	Key(StickLook, EKeys::Gamepad_Right2D, false, false);
+	Key(Look, EKeys::Mouse2D, false, false); Key(Swap, EKeys::MouseWheelAxis, false, false); Key(Swap, EKeys::Q, false, false);
+	Key(Fast, EKeys::LeftShift, false, false); Key(Smoke, EKeys::SpaceBar, false, false); Key(Smoke, EKeys::Gamepad_RightTrigger, false, false);
+	Key(Play, EKeys::P, false, false); Key(Click, EKeys::LeftMouseButton, false, false); Key(Click, EKeys::Enter, false, false); Key(Use, EKeys::E, false, false); Key(Use, EKeys::Gamepad_FaceButton_Bottom, false, false);
+	Key(One, EKeys::One, false, false); Key(Two, EKeys::Two, false, false); Key(One, EKeys::Gamepad_DPad_Left, false, false); Key(Two, EKeys::Gamepad_DPad_Right, false, false);
+	Key(Skip, EKeys::RightBracket, false, false); Key(Skip, EKeys::LeftBracket, false, true);
+}
+
+void ABoothPlayer::PawnClientRestart()
+{
+	Super::PawnClientRestart(); MakeInput();
+	if (APlayerController* PC = Cast<APlayerController>(GetController()))
+		if (auto* Sub = ULocalPlayer::GetSubsystem<UEnhancedInputLocalPlayerSubsystem>(PC->GetLocalPlayer())) { Sub->ClearAllMappings(); Sub->AddMappingContext(Map, 0); }
+	if (AController* C = GetController()) C->SetControlRotation(FRotator(UGameplayStatics::GetCurrentLevelName(this) == TEXT("Loft") ? -6.f : StartPitch, 0, 0));
+}
+
+void ABoothPlayer::SetupPlayerInputComponent(UInputComponent* Input)
+{
+	Super::SetupPlayerInputComponent(Input); MakeInput();
+	UEnhancedInputComponent* E = CastChecked<UEnhancedInputComponent>(Input);
+	E->BindAction(Move, ETriggerEvent::Triggered, this, &ABoothPlayer::DoMove);
+	E->BindAction(Look, ETriggerEvent::Triggered, this, &ABoothPlayer::DoLook);
+	E->BindAction(StickLook, ETriggerEvent::Triggered, this, &ABoothPlayer::DoStickLook);
+	E->BindAction(Skip, ETriggerEvent::Started, this, &ABoothPlayer::DoSkip);
+	E->BindAction(Fast, ETriggerEvent::Started, this, &ABoothPlayer::FastOn);
+	E->BindAction(Fast, ETriggerEvent::Completed, this, &ABoothPlayer::FastOff);
+	E->BindAction(Smoke, ETriggerEvent::Started, this, &ABoothPlayer::DoSmoke);
+	E->BindAction(Play, ETriggerEvent::Started, this, &ABoothPlayer::DoPlay);
+	E->BindAction(Click, ETriggerEvent::Started, this, &ABoothPlayer::DoClick);
+	E->BindAction(Use, ETriggerEvent::Started, this, &ABoothPlayer::DoUse);
+	E->BindAction(One, ETriggerEvent::Started, this, &ABoothPlayer::DoOne);
+	E->BindAction(Two, ETriggerEvent::Started, this, &ABoothPlayer::DoTwo);
+	E->BindAction(Swap, ETriggerEvent::Started, this, &ABoothPlayer::DoSwap);
+}
+
+bool ABoothPlayer::Waiting() const { const ABoothIntro* I = ABoothIntro::Get(this); return I && I->bShowing; }
+void ABoothPlayer::DoMove(const FInputActionValue& V)
+{
+	if (Waiting()) return;
+    if (const FBoothMenu* Menu = ABoothHud::Menu(this); Menu && Menu->IsConfirming()) return;
+    const FVector2D A = V.Get<FVector2D>(); const FRotationMatrix R(FRotator(0, GetControlRotation().Yaw, 0));
+	AddMovementInput(R.GetUnitAxis(EAxis::X), A.Y); AddMovementInput(R.GetUnitAxis(EAxis::Y), A.X);
+}
+void ABoothPlayer::DoLook(const FInputActionValue& V) { if (const FBoothMenu* M = ABoothHud::Menu(this)) if (M->HoldView()) return; if (Waiting()) return; const FVector2D A = V.Get<FVector2D>().ClampAxes(-12, 12); AddControllerYawInput(A.X); AddControllerPitchInput(-A.Y); }
+void ABoothPlayer::DoStickLook(const FInputActionValue& V)
+{
+	// Mouse input is already a delta. Only the analog stick needs time scaling.
+	if (Waiting() || !FSlateApplication::IsInitialized() || !FSlateApplication::Get().IsActive()) return;
+	if (const FBoothMenu* M = ABoothHud::Menu(this); M && M->HoldView()) return;
+	const FVector2D A = V.Get<FVector2D>();
+	const float Gain = FBoothGait::StickGain(float(A.Size()), GetWorld()->GetDeltaSeconds());
+	if (Gain <= 0.f) return;
+	AddControllerYawInput(68.f * float(A.X) * Gain);
+	AddControllerPitchInput(-43.2f * float(A.Y) * Gain);
+}
+void ABoothPlayer::DoSkip(const FInputActionValue& V) { if (Waiting()) return; if (ABoothDeck* D = ABoothDeck::Get(this)) { if (D->Mode == 0) { const int32 F = D->Front(); if (D->On[F]) D->Scrub(FMath::Max(0.0, D->Heard(F)) + V.Get<float>() * 32 * 60 / FMath::Max(60.f, D->On[F]->Bpm)); } else D->Seek(FMath::Max(0.f, D->Now().Seconds + V.Get<float>() * 15)); } }
+void ABoothPlayer::FastOn() { GetCharacterMovement()->MaxWalkSpeed = 230; }
+void ABoothPlayer::FastOff() { GetCharacterMovement()->MaxWalkSpeed = 160; }
+void ABoothPlayer::DoSmoke() { if (Waiting()) { DoClick(); return; } const ABoothShow* Show = ABoothShow::Get(this); if (!OnSmoke.IsBound() || (Show && !Show->bSmoke)) return;      // a club without smoke: nothing happens at all
+	OnSmoke.Broadcast(); UE_LOG(LogBooth, Display, TEXT("Smoke")); }
+void ABoothPlayer::DoPlay() { if (Waiting()) return; if (ABoothDeck* D = ABoothDeck::Get(this)) { if (D->Mode == 0) D->Mute(); else D->PlayPause(); } }      // with your own songs the music never stops, you can only mute it
+void ABoothPlayer::DoClick() { if (Waiting()) { if (ABoothIntro* I = ABoothIntro::Get(this)) I->Enter(); } else DoUse(); }
+void ABoothPlayer::DoUse() { if (Waiting()) { DoClick(); return; } if (AShotsTable* T = AShotsTable::Get(this)) T->Drink(); }
+void ABoothPlayer::DoOne() { if (AShotsTable* T = AShotsTable::Get(this)) T->Choose(AShotsTable::DrinkForCard(0)); }
+void ABoothPlayer::DoTwo() { if (AShotsTable* T = AShotsTable::Get(this)) T->Choose(AShotsTable::DrinkForCard(1)); }
+void ABoothPlayer::DoSwap() { if (AShotsTable* T = AShotsTable::Get(this)) T->Choose(1 - T->Pick); }
+
+void ABoothPlayer::Tick(float Dt)
+{
+	Super::Tick(Dt); FVector P = GetActorLocation(); const FVector Previous = Safe;
+	if (P.X > -482 && P.X < 104 && FMath::Abs(P.Y) < 338 && P.Z > 60 && P.Z < 160) Safe = P; else if (!Safe.IsZero()) { SetActorLocation(Safe, false, nullptr, ETeleportType::TeleportPhysics); GetCharacterMovement()->StopMovementImmediately(); P = Safe; }      // the booth, the guests' deck and the shots table, nowhere else. The walls already stop you; this is the net behind them
+#if !UE_BUILD_SHIPPING
+	Try(Dt, P);
+#endif
+	const APlayerController* PC = Cast<APlayerController>(GetController());
+	const bool bInPlayerView = PC && PC->GetViewTarget() == this && !Waiting();
+	const FVector Right = FRotationMatrix(FRotator(0, GetControlRotation().Yaw, 0)).GetUnitAxis(EAxis::Y);
+	Footsteps.Step(float(P.X - Previous.X), float(P.Y - Previous.Y), float(P.Z), float(Right.X), float(Right.Y),
+		GetCharacterMovement()->IsMovingOnGround(), bInPlayerView && !Previous.IsZero(), ABoothShow::Flashing(), Dt);
+	const AShotsTable* T = AShotsTable::Get(this); const float Dr = T ? T->Drunk : 0, Back = T ? T->HeadTilt : 0;
+	// drunk: the room leans and drifts, slowly, more with every shot
+	Sway += Dt * (.55f + .25f * Dr); const float S1 = FMath::Sin(Sway * 1.0f), S2 = FMath::Sin(Sway * 1.73f + 1.1f), S3 = FMath::Sin(Sway * .61f + 2.3f), L = Dr * (.35f + .65f * Dr);
+	// the bass, felt more than seen: a dip with every kick, a soft lean on the notes of the bassline, most in the first bars of a drop (BoothShake.h)
+	if (const ABoothDeck* D = ABoothDeck::Get(this))
+	{
+		FBoothHaptics::Tick(D->Now(), PC && PC->GetViewTarget() == this &&
+            !D->Audio->bMute.load() && D->Audio->Volume.load() > 0.f &&
+            D->Audio->Master.load() > 0.f && D->Thump > .02f);
+        const int32 F = D->Audio->Lead;
+		const float Bps = D->On[F] && D->On[F]->Bpm > 0 ? D->On[F]->Bpm / 60 * FMath::Max(.5f, D->Audio->Deck[F].Tempo.load()) : 2.1f;
+#if !UE_BUILD_SHIPPING
+		// In a silent empty-deck test only, feed the camera the same simulated
+		// beat used by Booth.Moment. The packaged game always reads the deck.
+		static const bool bProbe = FParse::Param(FCommandLine::Get(), TEXT("BoothPadProbe"));
+		const ABoothShow* Preview = bProbe && !D->On[F] ? ABoothShow::Get(this) : nullptr;
+		if (Preview && Preview->SongMoment().bPlaying)
+		{
+			const auto& M = Preview->SongMoment();
+			Shake.Step(M, Bps, 1.f, BassShake, Dt);
+			UE_LOG(LogBooth, Display, TEXT("ShakeProbe %.5f %.6f %.6f %.2f"), M.BeatsSinceDrop, Shake.Tilt, FBoothShake::DropPulse(M.BeatsSinceDrop, Bps), BassShake);
+		}
+		else
+#endif
+		{
+			Shake.Step(D->Now(), Bps, D->Thump, BassShake, Dt);
+		}
+	}
+    else FBoothHaptics::Stop();
+	Camera->SetWorldLocation(FVector(P.X + Footsteps.DriftX, P.Y + Footsteps.DriftY, Footsteps.Z.Value + EyeHeight - 90 - Shake.Down + Footsteps.Up - Back * 3) + Right * (Footsteps.Side + L * S3 * 5));
+	Camera->SetWorldRotation((GetControlRotation() + FRotator(L * 2.2f * S2 + Back * 24 - Shake.Tilt + Footsteps.Pitch, L * 2.6f * S3, 0)).Quaternion() * FQuat(FRotator(0, 0, L * (5.5f * S1 + 1.5f * S2) + Footsteps.Roll + Shake.Tilt * .1f)));
+	FlashReflection(Dt, PC && PC->GetViewTarget() == this);
+    ApplyLens(Dt, 88 + L * 5 * S3, bInPlayerView);
+	if (ABoothDeck* D = ABoothDeck::Get(this))   // louder, drier monitors when you stand at the decks
+		D->Audio->Monitor = FMath::GetMappedRangeValueClamped(FVector2D(90, 420), FVector2D(1, 0.12), FVector::Dist2D(P, D->GetActorLocation()));
+}
+
+static FAutoConsoleCommandWithWorldAndArgs GShake(TEXT("Booth.Shake"), TEXT("Booth.Shake <x>: how much the bass moves your view. 0 not at all, 1 as built. Above 1.5 only the smaller hits still grow, the tilt stays within 0.30 degrees"), FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& A, UWorld* W) { if (ABoothPlayer* P = Cast<ABoothPlayer>(UGameplayStatics::GetPlayerPawn(W, 0))) { if (A.Num()) P->BassShake = FMath::Clamp(FCString::Atof(*A[0]), 0.f, 10.f); UE_LOG(LogBooth, Display, TEXT("Booth.Shake %.2f"), P->BassShake); } }));
+
+#if !UE_BUILD_SHIPPING
+void ABoothPlayer::Try(float Dt, const FVector& P)
+{
+	if (TryFor <= 0) return; const float Was = TryFor; TryFor -= Dt; Been += P; TryT -= Dt; if (TryT <= 0) { TryT = FMath::FRandRange(.4f, 3.f); TryTurn = FMath::FRandRange(0.f, 360.f); }
+	GetCharacterMovement()->MaxWalkSpeed = 230; AddMovementInput(FRotator(0, TryTurn + 20 * FMath::Sin(TryT * 9), 0).Vector(), 1);
+	if (FMath::FloorToInt(Was / 30) != FMath::FloorToInt(TryFor / 30) || TryFor <= 0) UE_LOG(LogBooth, Display, TEXT("Walk test, %.0f s left: been from %s to %s, mode %d"), TryFor, *Been.Min.ToString(), *Been.Max.ToString(), int32(GetCharacterMovement()->MovementMode));
+	if (TryFor <= 0) { GetCharacterMovement()->MaxWalkSpeed = 160; Been = FBox(ForceInit); }
+}
+static FAutoConsoleCommandWithWorldAndArgs GTry(TEXT("Booth.WalkTest"), TEXT("Booth.WalkTest seconds"), FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& A, UWorld* W) { if (ABoothPlayer* P = Cast<ABoothPlayer>(UGameplayStatics::GetPlayerPawn(W, 0))) P->TryFor = A.Num() ? FCString::Atof(*A[0]) : 60; }));
+#endif

@@ -1,0 +1,520 @@
+#include "BoothScreens.h"
+#include "BoothPhase.h"
+#include "Algo/BinarySearch.h"
+#include "Misc/FileHelper.h"
+#include "Misc/PackageName.h"
+#include "BoothDeck.h"
+#include "BoothMenu.h"
+#include "IslandCore.h"
+#include "Async/Async.h"
+#include "CanvasItem.h"
+#include "CanvasTypes.h"
+#include "Components/StaticMeshComponent.h"
+#include "Components/PointLightComponent.h"
+#include "Engine/Font.h"
+#include "Engine/StaticMeshActor.h"
+#include "Engine/StaticMesh.h"
+#include "Engine/TextureRenderTarget2D.h"
+#include "EngineUtils.h"
+#include "Kismet/GameplayStatics.h"
+#include "Materials/MaterialInstanceDynamic.h"
+#include "TextureResource.h"
+
+static const FLinearColor Blue(0.012f, 0.10f, 0.95f), Amber(0.95f, 0.36f, 0.012f), Cream(1.f, 0.86f, 0.62f), White(0.9f, 0.9f, 0.9f), Dim(0.28f, 0.28f, 0.28f), Red(0.95f, 0.02f, 0.02f);
+struct FTris
+{
+	TArray<FCanvasUVTri> T;
+	void Box(float X, float Y, float W, float H, FLinearColor C)
+	{
+		FCanvasUVTri A; A.V0_Color = A.V1_Color = A.V2_Color = C; A.V0_UV = A.V1_UV = A.V2_UV = FVector2D(0, 0);
+		A.V0_Pos = FVector2D(X, Y); A.V1_Pos = FVector2D(X + W, Y); A.V2_Pos = FVector2D(X + W, Y + H); T.Add(A); A.V1_Pos = FVector2D(X + W, Y + H); A.V2_Pos = FVector2D(X, Y + H); T.Add(A);
+	}
+	void Tri(FVector2D P, FVector2D Q, FVector2D R, FLinearColor C) { FCanvasUVTri A; A.V0_Color = A.V1_Color = A.V2_Color = C; A.V0_UV = A.V1_UV = A.V2_UV = FVector2D(0, 0); A.V0_Pos = P; A.V1_Pos = Q; A.V2_Pos = R; T.Add(A); }
+	void Frame(float X, float Y, float W, float H, float L, FLinearColor C) { Box(X, Y, W, L, C); Box(X, Y + H - L, W, L, C); Box(X, Y, L, H, C); Box(X + W - L, Y, L, H, C); }
+	void Arc(FVector2D M, float R0, float R1, float A0, float A1, FLinearColor C)
+	{
+		const int32 N = FMath::Max(2, FMath::CeilToInt(FMath::Abs(A1 - A0) / 5.f));
+		for (int32 I = 0; I < N; ++I)
+		{
+			auto P = [&](int32 K, float R) { const float A = FMath::DegreesToRadians(FMath::Lerp(A0, A1, float(K) / N)); return M + FVector2D(FMath::Sin(A), -FMath::Cos(A)) * R; };
+			Tri(P(I, R0), P(I, R1), P(I + 1, R1), C); Tri(P(I, R0), P(I + 1, R1), P(I + 1, R0), C);
+		}
+	}
+	// one column of a see-through waveform: cream inside amber inside blue, side by side and never on top of each other, so the colours stay clean at 80%
+	void Wave(float X, float Mid, float W, float Low, float Middle, float High, float Q)
+	{
+		auto See = [Q](FLinearColor C) { C *= Q; C.A = .8f; return C; }; float In = High; if (High > 0) Box(X, Mid - High, W, High * 2, See(Cream));
+		for (const TPair<float, FLinearColor>& Next : { TPair<float, FLinearColor>(Middle, Amber), TPair<float, FLinearColor>(Low, Blue) }) if (Next.Key > In) { Box(X, Mid - Next.Key, W, Next.Key - In, See(Next.Value)); Box(X, Mid + In, W, Next.Key - In, See(Next.Value)); In = Next.Key; }
+	}
+	void Flush(FCanvas* C, bool bClear = false) { if (T.Num()) { FCanvasTriangleItem Item(T, GWhiteTexture); Item.BlendMode = bClear ? SE_BLEND_Translucent : SE_BLEND_Opaque; C->DrawItem(Item); T.Reset(); } }
+};
+
+ABoothScreens::ABoothScreens() { PrimaryActorTick.bCanEverTick = true; RootComponent = CreateDefaultSubobject<USceneComponent>(TEXT("Root")); }
+
+void ABoothScreens::InstallTurntables()
+{
+	UWorld* World = GetWorld();
+	if (!World || !World->IsGameWorld() || World->IsPreviewWorld() || Master != 2 || Record[0].IsValid()) return;
+	const FString Venue = UGameplayStatics::GetCurrentLevelName(this);
+	const bool bGarden = Venue == TEXT("Motley");
+	if (!bGarden && Venue != TEXT("Loft")) return;
+	const int32 Count = bGarden ? 1 : 2;
+	UStaticMesh* Body = LoadObject<UStaticMesh>(nullptr, TEXT("/Game/Motley/IslandTurntable/StaticMeshes/IslandTurntable.IslandTurntable"));
+	UStaticMesh* Disc = LoadObject<UStaticMesh>(nullptr, TEXT("/Game/Motley/IslandRecord/StaticMeshes/IslandRecord.IslandRecord"));
+	UStaticMesh* Loom = LoadObject<UStaticMesh>(nullptr, bGarden ?
+		TEXT("/Game/Motley/GardenPhono/StaticMeshes/GardenPhono.GardenPhono") :
+		TEXT("/Game/Loft/TerracePhono/StaticMeshes/TerracePhono.TerracePhono"));
+	auto Ready = [](UStaticMesh* M) { return IsValid(M) && M->GetBoundingBox().GetSize().GetMin() > 0.; };
+	if (!Ready(Body) || !Ready(Disc) || !Ready(Loom))
+	{
+		UE_LOG(LogBooth, Warning, TEXT("Vinyl %s kept original booth. Body %d record %d loom %d"), *Venue, int32(Ready(Body)), int32(Ready(Disc)), int32(Ready(Loom)));
+		return;
+	}
+
+	// The original CDJs are independent actors for the chassis and jog wheels.
+	// Resolve the whole swap first so an old map or missing piece leaves the booth intact.
+	TArray<AStaticMeshActor*> Retire;
+	TArray<TPair<UStaticMeshComponent*, double>> Adjust;
+	bool bPlayer[2] = {};
+	int32 OldLoom = 0;
+	for (TActorIterator<AStaticMeshActor> It(World); It; ++It)
+	{
+		UStaticMeshComponent* C = It->GetStaticMeshComponent();
+		if (!C || !C->GetStaticMesh()) continue;
+		const FName Asset = C->GetStaticMesh()->GetFName();
+		const int32 Side = It->ActorHasTag(TEXT("P1")) ? 0 : (!bGarden && It->ActorHasTag(TEXT("P4")) ? 1 : -1);
+		if (Side >= 0)
+		{
+			bPlayer[Side] |= Asset == TEXT("BostromPlayer") && !It->IsHidden();
+			Retire.Add(*It);
+		}
+		else if (bGarden && Asset == TEXT("BoothCables")) { Retire.Add(*It); ++OldLoom; }
+		else if (bGarden && Asset == TEXT("Headphones") && C->GetComponentLocation().Equals(FVector(16, -108, 99.2), .2))
+			Adjust.Emplace(C, -10.);
+		else if (!bGarden && Asset == TEXT("BoothBottleWater"))
+		{
+			const double Sign = C->GetComponentLocation().Y < 0. ? -1. : 1.;
+			if (C->GetComponentLocation().Equals(FVector(38., 102. * Sign, 98.), .2)) Adjust.Emplace(C, 3.8 * Sign);
+		}
+	}
+	if (!bPlayer[0] || (!bGarden && !bPlayer[1]))
+	{
+		UE_LOG(LogBooth, Warning, TEXT("Vinyl %s kept original booth. Expected tagged players missing or already replaced"), *Venue);
+		return;
+	}
+
+	TArray<UStaticMeshComponent*> Built;
+	auto Part = [&](UStaticMesh* Mesh, USceneComponent* Parent, const FVector& Position)
+	{
+		UStaticMeshComponent* C = NewObject<UStaticMeshComponent>(this);
+		C->SetMobility(EComponentMobility::Movable);
+		C->SetupAttachment(Parent);
+		C->SetRelativeTransform(Parent == GetRootComponent() ? FTransform(Position).GetRelativeTransform(Parent->GetComponentTransform()) : FTransform(Position));
+		C->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		C->SetGenerateOverlapEvents(false);
+		C->SetCanEverAffectNavigation(false);
+		C->SetVisibility(false);
+		C->SetStaticMesh(Mesh);
+		if (Mesh == Disc) C->SetCastShadow(false);
+		C->RegisterComponent();
+		Built.Add(C);
+		return C;
+	};
+	Part(Loom, GetRootComponent(), FVector::ZeroVector);
+	UStaticMeshComponent* NewRecord[2] = {};
+	for (int32 D = 0; D < Count; ++D)
+	{
+		UStaticMeshComponent* Base = Part(Body, GetRootComponent(), FVector(bGarden ? 25.65 : 21.65, D ? 79. : -79., 98.));
+		NewRecord[D] = Part(Disc, Base, FVector(0., -5.1, 0.));
+	}
+	if (!IsActorTickEnabled()) SetActorTickEnabled(true);
+	if (!IsActorTickEnabled() || Built.ContainsByPredicate([](UStaticMeshComponent* C) { return !C->IsRegistered() || !C->GetStaticMesh(); }))
+	{
+		for (int32 I = Built.Num() - 1; I >= 0; --I) Built[I]->DestroyComponent();
+		UE_LOG(LogBooth, Warning, TEXT("Vinyl %s kept original booth. Component registration or tick unavailable"), *Venue);
+		return;
+	}
+	for (AStaticMeshActor* Old : Retire) Old->SetActorHiddenInGame(true);
+	for (auto& Move : Adjust)
+	{
+		Move.Key->SetMobility(EComponentMobility::Movable);
+		Move.Key->AddWorldOffset(FVector(0., Move.Value, 0.));
+	}
+	for (UStaticMeshComponent* C : Built) C->SetVisibility(true);
+	for (int32 D = 0; D < Count; ++D)
+    {
+        Record[D] = NewRecord[D];
+        // Different centre colours make the two moving pressings easy to
+        // distinguish in the dark, even with the onscreen deck hints hidden.
+        if (D == 1)
+        {
+            if (UMaterialInterface* PressingInk = LoadObject<UMaterialInterface>(nullptr,TEXT("/Game/Mat/MI_PlugBlue.MI_PlugBlue")))
+                NewRecord[D]->SetMaterialByName(TEXT("RedPlastic"),PressingInk);
+        }
+        // Local spill from the indoor booth lamps. Keep the dance floor and
+        // the sunset booth untouched, including during a blackout.
+        if (bGarden) continue;
+        UPointLightComponent* Task = NewObject<UPointLightComponent>(this);
+        Task->SetupAttachment(GetRootComponent());
+        Task->SetMobility(EComponentMobility::Movable);
+        Task->SetRelativeLocation(GetRootComponent()->GetComponentTransform().InverseTransformPosition(
+            NewRecord[D]->GetComponentLocation()+FVector(10.,5.,45.)));
+        Task->SetCastShadows(false);
+        Task->SetIntensityUnits(ELightUnits::Candelas);
+        Task->SetLightColor(FLinearColor(1.f,.81f,.63f));
+        Task->SetIntensity(.44f);
+        Task->SetSourceRadius(6.f);
+        Task->SetAttenuationRadius(68.f);
+        Task->SetVolumetricScatteringIntensity(0.f);
+        Task->SetSpecularScale(.34f);
+        Task->RegisterComponent();
+    }
+	UE_LOG(LogBooth, Display, TEXT("Vinyl %s installed %d at %s, P2/P3 live, %d retired (%d looms), %d props moved, tick %d"),
+		*Venue, Count, bGarden ? TEXT("P1") : TEXT("P1/P4"), Retire.Num(), OldLoom, Adjust.Num(), int32(IsActorTickEnabled()));
+}
+
+void ABoothScreens::TurnRecords(float Dt, const ABoothDeck* Booth)
+{
+	for (int32 D = 0; D < 2; ++D)
+	{
+		UStaticMeshComponent* C = Record[D].Get();
+		if (!C || !C->IsRegistered()) continue;
+		double Target = 0., Film = -1.;
+		if (Booth && Booth->Audio && Booth->On[D])
+		{
+			const FBoothVoice& V = Booth->Audio->Deck[D];
+			if (Booth->FilmClock >= 0.)
+			{
+				if (Booth->Audio->Lead == D) Film = Booth->FilmClock;
+			}
+			else if (V.bRun || V.bHand) Target = FMath::Clamp(V.Speed.load(), -4.f, 4.f);
+		}
+		if (!Motor[D].Step(Dt, Target, Film)) continue;
+		C->SetRelativeRotation(FRotator(0., Motor[D].Angle, 0.));
+		if (!Motor[D].bSeenRunning && Motor[D].Speed > .5)
+		{
+			Motor[D].bSeenRunning = true;
+			UE_LOG(LogBooth, Display, TEXT("Vinyl P%d follows deck %d, spindle %s, motor %.2f rpm"), D ? 4 : 1, D + 1, *C->GetComponentLocation().ToString(), Motor[D].Speed * (100. / 3.));
+		}
+	}
+}
+
+void ABoothScreens::BeginPlay()
+{
+	Super::BeginPlay();
+	if (FPackageName::DoesPackageExist(TEXT("/Game/Fx/F_Screen")))
+		Font = LoadObject<UFont>(nullptr, TEXT("/Game/Fx/F_Screen.F_Screen"));
+	if (!Font) Font = LoadObject<UFont>(nullptr, TEXT("/Engine/EngineFonts/Roboto.Roboto"));
+	InstallTurntables();
+	Faces.SetNum(4);
+	for (int32 I = 0; I < 4; ++I)
+	{
+		if (HasRecord(I)) continue;
+		auto Target = [&](int32 W, int32 H) { UTextureRenderTarget2D* R = NewObject<UTextureRenderTarget2D>(this); R->ClearColor = FLinearColor::Black; R->bAutoGenerateMips = true; R->InitCustomFormat(W, H, PF_B8G8R8A8, true); R->UpdateResourceImmediate(true); return R; };
+		Faces[I].Screen = Target(ScreenSize.X, ScreenSize.Y); Faces[I].Jog = Target(256, 256);
+	}
+	for (TActorIterator<AStaticMeshActor> It(GetWorld()); It; ++It)
+	{
+		// The stand is recessed by different amounts in each booth. Cache its
+		// actual top edge during the existing gear scan, including in cooked maps.
+		if (!RollAnchor.IsSet() || !MixerEdge.IsSet() || !PlayerAnchor[0].IsSet() || !PlayerAnchor[1].IsSet())
+		{
+			const UStaticMeshComponent* Gear = It->GetStaticMeshComponent();
+			const UStaticMesh* Asset = Gear ? Gear->GetStaticMesh() : nullptr;
+			static const FName Unit(TEXT("BostromFX")), Mixer(TEXT("BostromMixer")), Player(TEXT("BostromPlayer"));
+			if (Asset && Asset->GetFName()==Mixer)
+			{
+				const FBox Box = Gear->Bounds.GetBox();
+				MixerEdge = FVector(Box.Min.X, Box.GetCenter().Y, Box.Min.Z+1.);
+				MixerTop = FVector(Box.Max.X, Box.GetCenter().Y, Box.Max.Z);
+			}
+			if (Asset && Asset->GetFName()==Player)
+			{
+				const int32 Side = It->ActorHasTag(TEXT("P2")) ? 0 : (It->ActorHasTag(TEXT("P3")) ? 1 : -1);
+				if (Side>=0)
+				{
+					const FBox Box = Gear->Bounds.GetBox();
+					PlayerAnchor[Side] = FVector(Box.Max.X-2.,Box.GetCenter().Y,Box.Max.Z);
+				}
+			}
+			if (Asset && Asset->GetFName() == Unit)
+			{
+				const FBox Bounds = Gear->Bounds.GetBox();
+				RollAnchor = FVector(Bounds.Max.X - 3., Bounds.GetCenter().Y, Bounds.Max.Z);
+				UE_LOG(LogBooth, Display, TEXT("Roll hint at %s"), *RollAnchor.GetValue().ToString());
+			}
+		}
+		int32 N = -1; for (int32 I = 0; I < 4; ++I) if (It->ActorHasTag(*FString::Printf(TEXT("P%d"), I + 1))) N = I;
+		if (N < 0 || HasRecord(N)) continue;
+		UStaticMeshComponent* C = It->GetStaticMeshComponent(); FPlayerFace& F = Faces[N];
+		for (FName Slot : C->GetMaterialSlotNames())
+		{
+			const FString S = Slot.ToString(); const bool bJog = S.Contains(TEXT("JOGSCREEN")); if (!bJog && !S.Contains(TEXT("SCREEN"))) continue;
+			if (UMaterialInterface* M = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Fx/M_Screen.M_Screen")))
+			{
+				UMaterialInstanceDynamic* D = UMaterialInstanceDynamic::Create(M, this); D->SetTextureParameterValue(TEXT("Picture"), bJog ? F.Jog.Get() : F.Screen.Get()); // Keep the backing plate and unlit beat lamps below the bloom threshold.
+                D->SetScalarParameterValue(TEXT("Power"), bJog ? 1.25f : .85f);
+                C->SetMaterialByName(Slot, D); F.Mats.Add(D);
+			}
+		}
+		if (It->ActorHasTag(TEXT("JogWheel"))) { F.Wheel = C; F.WheelRest = C->GetComponentTransform(); F.WheelMid = C->GetStaticMesh()->GetBoundingBox().GetCenter(); }
+	}
+	UE_LOG(LogBooth, Display, TEXT("Deck hints left %d right %d mixer %d"), int32(PlayerAnchor[0].IsSet()), int32(PlayerAnchor[1].IsSet()), int32(MixerEdge.IsSet()));
+	// An unused deck still has a powered standby LCD. Render once,
+    // without polling or allocating new targets in the tick path.
+    for (int32 I = 0; I < Faces.Num(); ++I)
+    {
+        if (HasRecord(I) || Faces[I].Mats.IsEmpty()) continue;
+        Draw(Faces[I], I+1, false);
+        DrawJog(Faces[I], false);
+    }
+    if (!Waiting.Num()) { FFileHelper::LoadFileToStringArray(Waiting, *(ABoothDeck::DataDir() / TEXT("start.txt"))); if (Waiting.Num()) Waiting.RemoveAt(0); }      // the lines after the first: what the outer players show
+	int32 W = 0;
+	for (int32 I = 0; I < 4; ++I)
+	{
+		if (I + 1 == Master || !Waiting.IsValidIndex(W)) continue;
+		const FString Id = Waiting[W++];
+		if (HasRecord(I)) continue;
+		const FString Path = ABoothDeck::DataDir() / Id + TEXT(".json"); Faces[I].Id = Id;
+		Async(EAsyncExecution::ThreadPool, [Weak = TWeakObjectPtr<ABoothScreens>(this), Path, I]
+		{
+			FString Error; TSharedPtr<FBoothSong> S = FBoothSong::Load(Path, Error, false);
+			AsyncTask(ENamedThreads::GameThread, [Weak, S, I] { if (Weak.IsValid() && S) { FPlayerFace& F = Weak->Faces[I]; if (F.Song) return; F.Song = S; F.At = S->Beats.Num() ? S->Beats[0] : 0; Weak->Draw(F, I + 1, false); Weak->DrawJog(F, false); } });
+		});
+	}
+}
+
+void ABoothScreens::Text(FCanvas* C, float X, float Y, const FString& S, float Px, FLinearColor Col, int32 Align)
+{
+	if (!Font) return; const float K = Px / FMath::Max(1.f, Font->GetMaxCharHeight()); int32 W = 0, H = 0; Font->GetStringHeightAndWidth(S, H, W);
+	FCanvasTextItem T(FVector2D(X - (Align == 1 ? W * K / 2 : Align == 2 ? W * K : 0), Y), FText::FromString(S), Font, Col); T.Scale = FVector2D(K, K); T.BlendMode = SE_BLEND_Translucent; C->DrawItem(T);
+}
+
+void FBoothOverview::Prepare(const TSharedPtr<FBoothSong>& Song, float Pitch, int32 Count, bool bHud)
+{
+    if (Step == Pitch && Samples.Num() == Count && Source.Pin() == Song) return;
+    Step = Pitch;
+    Source = Song;
+    Samples.SetNumUninitialized(Count);
+    const int32 Cols = Song->Wave.Num() / 3;
+    float Loud = bHud ? .2f : 1.f;
+    if (bHud)
+    {
+        for (int32 I = 0; I < 90; ++I)
+        {
+            float Sum = 0;
+            for (int32 K = 0; K < 8; ++K)
+            {
+                float A, B, C;
+                Song->Column(FMath::Min(Cols-1, int32((I + K/8.f)/90 * Cols)), A, B, C);
+                Sum += FMath::Max(A, B * .8f);
+            }
+            Loud = FMath::Max(Loud, Sum / 8);
+        }
+    }
+    for (int32 I = 0; I < Count; ++I)
+    {
+        const int32 First = int32(double(I) * Pitch * Cols);
+        const int32 Last = FMath::Min(Cols, FMath::Max(bHud ? 0 : First+1, int32(double(I+1) * Pitch * Cols)));
+        const int32 Hop = FMath::Max(1, (Last-First) / (bHud ? 10 : 8));
+        FVector3f Sum = FVector3f::ZeroVector;
+        int32 N = 0;
+        for (int32 K = First; K < Last; K += Hop)
+        {
+            float A, B, C;
+            Song->Column(K, A, B, C);
+            Sum += FVector3f(A,B,C);
+            ++N;
+        }
+        if (N) Sum *= 1.f / (N * Loud);
+        Samples[I] = bHud ? Sum.ComponentMin(FVector3f(1.f)) : Sum;
+    }
+}
+
+void ABoothScreens::Draw(FPlayerFace& F, int32 Number, bool bPlaying)
+{
+	FTextureRenderTargetResource* R = F.Screen ? F.Screen->GameThread_GetRenderTargetResource() : nullptr; if (!R) return;
+	const float W = ScreenSize.X, H = ScreenSize.Y, U = H / 720.f; FCanvas C(R, nullptr, GetWorld(), GetWorld()->GetFeatureLevel()); C.Clear(FLinearColor(0.002f, 0.002f, 0.003f)); FTris T;
+	const FBoothSong* S = F.Song.Get(); const double Now = F.At;
+    T.T.Reserve(S ? int32(W*6)+256 : 64);
+    FString Section, ToGo;
+    FLinearColor MeterTint = White;
+	// top bar
+	T.Box(0, 0, W, 74 * U, FLinearColor(0.020f, 0.021f, 0.024f)); T.Box(0, 0, 78 * U, 74 * U, FLinearColor(0.02f, 0.09f, 0.28f)); T.Box(92 * U, 7 * U, 60 * U, 60 * U, FLinearColor(0.16f, 0.02f, 0.03f)); T.Tri(FVector2D(92 * U, 67 * U), FVector2D(152 * U, 7 * U), FVector2D(152 * U, 67 * U), FLinearColor(0.5f, 0.09f, 0.02f));
+	for (int32 I = 0; I < 3; ++I) T.Box(W - (520 - I * 110) * U, 6 * U, 102 * U, 62 * U, FLinearColor(0.045f, 0.046f, 0.05f));
+	const float Mid = 268 * U, Tall = 118 * U, Play = W / 2;
+	if (S)
+	{
+		// Four beat lamps belong to this physical player. A compact readout
+        // sits in the unused gutters above the waveform, never on the HUD.
+        static const TCHAR* const Parts[] = { TEXT("INTRO"), TEXT("GROOVE"), TEXT("BUILD"), TEXT("BREAK"), TEXT("DROP"), TEXT("OUTRO") };
+        const FSongPhrase* Next = nullptr;
+        for (const FSongPhrase& P : S->Phrases)
+        {
+            if (P.Start > Now) { Next = &P; break; }
+            if (P.End > Now && int32(P.Part) < UE_ARRAY_COUNT(Parts)) Section = Parts[int32(P.Part)];
+        }
+        const BoothPhase::FDisplay Phase = BoothPhase::Read(S->Beats.GetData(), S->BeatNumber.GetData(),
+            FMath::Min(S->Beats.Num(), S->BeatNumber.Num()), Now, Next ? Next->Start : -1.);
+        if (Phase.Beat)
+        {
+            MeterTint = bPlaying ? (Phase.Beat == 1 ? Amber : White) : Dim;
+            for (int32 K = 0; K < 4; ++K)
+            {
+                const bool bLit = K+1 == Phase.Beat;
+                const float X = Play + (K * 80 - 158) * U;
+                T.Box(X, 88 * U, 76 * U, 15 * U, bLit ? MeterTint : FLinearColor(.010f,.018f,.038f));
+                if (bLit) T.Box(X, 106 * U, 76 * U * Phase.Progress, 4 * U, MeterTint);
+            }
+            if (Next && Phase.Remaining && int32(Next->Part) < UE_ARRAY_COUNT(Parts))
+                ToGo = FString::Printf(TEXT("%s   -%d"), Parts[int32(Next->Part)], Phase.Remaining);
+        }
+        // the big waveform, playhead in the middle. Drawn in real time, so a song that is sped up looks squeezed and two synced songs line up beat for beat
+		const float PerSec = W / (Seconds * FMath::Max(.3f, F.Tempo)); const int32 Bars = W / 2; const int32 Cols = S->Wave.Num() / 3; const int32 Many = FMath::Max(1, FMath::CeilToInt(2 / PerSec * S->WavePerSecond));
+		for (int32 I = 0; I < Bars; ++I)
+		{
+			const double Sec = Now + (I * 2 - Play) / PerSec; const int32 K = FMath::FloorToInt(Sec * S->WavePerSecond / Many) * Many; if (K < 0 || K >= Cols) continue;      // in steps that stay put, or a wide view shimmers while it scrolls
+			float L = 0, M = 0, Hi = 0; for (int32 N = K; N < FMath::Min(Cols, K + Many); ++N) { float A, B, D; S->Column(N, A, B, D); L = FMath::Max(L, A); M = FMath::Max(M, B); Hi = FMath::Max(Hi, D); } const float X = I * 2;
+			T.Box(X, Mid - L * Tall, 2, L * Tall * 2, Blue); const float A = M * Tall * 0.86f; T.Box(X, Mid - A, 2, A * 2, Amber); const float B = Hi * Tall * 0.62f; T.Box(X, Mid - B, 2, B * 2, Cream);
+		}
+		for (int32 I = Algo::LowerBound(S->Beats, Now - Play / PerSec); I < S->Beats.Num() && S->Beats[I] <= Now + Play / PerSec; ++I)
+		{
+			const float X = Play + (S->Beats[I] - Now) * PerSec; if (X < 0 || X > W) continue; const bool bOne = S->BeatNumber[I] == 1; if (!bOne && Seconds > 14) continue; const FLinearColor Col = bOne ? Red : FLinearColor(0.5f, 0.5f, 0.5f);
+			for (float Y : { Mid - Tall - 22 * U, Mid + Tall + 10 * U }) T.Box(X - (bOne ? 1.5f : 0.75f) * U, Y, (bOne ? 3 : 1.5f) * U, (bOne ? 14 : 10) * U, Col);
+		}
+		if (F.Cue >= 0) { const float X = Play + (F.Cue - Now) * PerSec; if (X > 0 && X < W) T.Tri(FVector2D(X - 11 * U, Mid + Tall + 36 * U), FVector2D(X + 11 * U, Mid + Tall + 36 * U), FVector2D(X, Mid + Tall + 14 * U), Amber); }
+		// overview of the whole song with its sections
+		const float OX = 118 * U, OW = W - 270 * U, OY = 668 * U, OH = 62 * U; const float Done = Now / FMath::Max(1.0, S->Seconds);
+        F.Overview.Prepare(F.Song, 2.f / OW, FMath::FloorToInt(OW / 2), false);
+        for (int32 I = 0; I < F.Overview.Samples.Num(); ++I)
+        {
+            const FVector3f& Bar = F.Overview.Samples[I];
+            const float L = Bar.X, M = Bar.Y, Hi = Bar.Z;
+			const float Shade = float(I) * 2 / OW < Done ? 0.28f : 1.f; const float X = OX + I * 2; T.Box(X, OY - L * OH, 2, L * OH, Blue * Shade); T.Box(X, OY - M * OH * 0.8f, 2, M * OH * 0.8f, Amber * Shade); T.Box(X, OY - Hi * OH * 0.5f, 2, Hi * OH * 0.5f, Cream * Shade);
+		}
+		static const FLinearColor PartCol[6] = { FLinearColor(.45f, .06f, .06f), FLinearColor(.05f, .16f, .7f), FLinearColor(.5f, .28f, .02f), FLinearColor(.05f, .4f, .32f), FLinearColor(.06f, .55f, .06f), FLinearColor(.28f, .3f, .36f) };
+		for (const FSongPhrase& P : S->Phrases) T.Box(OX + P.Start / S->Seconds * OW, OY + 4 * U, FMath::Max(1.0, (P.End - P.Start) / S->Seconds * OW - 2), 6 * U, PartCol[int32(P.Part)]);
+		T.Box(OX + Done * OW - 1.5f * U, OY - OH - 6 * U, 3 * U, OH + 18 * U, White);
+	}
+	if (S)
+    {
+        T.Box(Play - 1.5f * U, Mid - Tall - 30 * U, 3 * U, Tall * 2 + 60 * U, Red);
+        T.Tri(FVector2D(Play - 9 * U, Mid - Tall - 34 * U), FVector2D(Play + 9 * U, Mid - Tall - 34 * U), FVector2D(Play, Mid - Tall - 20 * U), Red); T.Tri(FVector2D(Play - 9 * U, Mid + Tall + 38 * U), FVector2D(Play + 9 * U, Mid + Tall + 38 * U), FVector2D(Play, Mid + Tall + 24 * U), White);
+    }
+	T.Frame(18 * U, 496 * U, 82 * U, 82 * U, 2 * U, White); T.Frame(W - 208 * U, 496 * U, 190 * U, 82 * U, 2 * U, bPlaying ? Amber : White); T.Box(262 * U, 520 * U, 98 * U, 30 * U, FLinearColor(0.02f, 0.18f, 0.8f)); T.Box(W - 356 * U, 494 * U, 76 * U, 24 * U, White);
+	T.Flush(&C);
+	Text(&C, 39 * U, 20 * U, TEXT("USB1"), 24 * U, White, 1);
+	const TCHAR* Btn[3][2] = { { TEXT("BEAT"), TEXT("LOOP") }, { TEXT("KEY"), TEXT("SHIFT") }, { TEXT("BEAT"), TEXT("JUMP") } }; for (int32 I = 0; I < 3; ++I) for (int32 J = 0; J < 2; ++J) Text(&C, W - (469 - I * 110) * U, (12 + J * 24) * U, Btn[I][J], 22 * U, White, 1);
+	Text(&C, 59 * U, 500 * U, TEXT("PLAYER"), 17 * U, White, 1); Text(&C, 59 * U, 518 * U, FString::FromInt(Number), 56 * U, White, 1); Text(&C, 170 * U, 498 * U, TEXT("TRACK"), 17 * U, White, 1); Text(&C, 311 * U, 524 * U, TEXT("GATE CUE"), 18 * U, White, 1); Text(&C, W - 113 * U, 500 * U, TEXT("BPM"), 17 * U, White, 1); Text(&C, W - 318 * U, 496 * U, TEXT("±6"), 20 * U, FLinearColor::Black, 1); Text(&C, W - 430 * U, 498 * U, TEXT("TEMPO"), 17 * U, White, 1); Text(&C, W - 430 * U, 526 * U, FString::Printf(TEXT("%+.2f%%"), (F.Tempo - 1) * 100), 40 * U, White, 1); Text(&C, 520 * U, 498 * U, TEXT("TIME"), 17 * U, White);
+	if (S)
+	{
+		if (!Section.IsEmpty()) Text(&C, 20 * U, 82 * U, Section, 25 * U, Cream);
+        if (!ToGo.IsEmpty()) Text(&C, W - 20 * U, 82 * U, ToGo, 25 * U, White, 2);
+        const int32* LibrarySlot = FBoothCrate::Get().ById.Find(S->Id);
+        const FString Track = F.bBuiltIn ? TEXT("01") :
+            (LibrarySlot ? FString::Printf(TEXT("%02d"), *LibrarySlot + 1) : FString(TEXT("--")));
+        FString Title = S->bIncluded ? FString() : S->Artist.IsEmpty() ? S->Title : S->Title + TEXT(" - ") + S->Artist;
+        if (Font)
+        {
+            const float K = 36 * U / FMath::Max(1.f, Font->GetMaxCharHeight());
+            const float Available = W - 696 * U;
+            auto Fits = [&](const FString& Value)
+            {
+                int32 Tw = 0, Th = 0;
+                Font->GetStringHeightAndWidth(Value, Th, Tw);
+                return Tw * K <= Available;
+            };
+            if (!Fits(Title))
+            {
+                int32 Lo = 0, Hi = FMath::Min(96, Title.Len());
+                while (Lo < Hi)
+                {
+                    const int32 N = (Lo + Hi + 1) / 2;
+                    if (Fits(Title.Left(N) + TEXT("…"))) Lo = N;
+                    else Hi = N - 1;
+                }
+                Title = Title.Left(Lo) + TEXT("…");
+            }
+        }
+		Text(&C, 166 * U, 3 * U, Title, 36 * U, White); Text(&C, 168 * U, 40 * U, FString::Printf(TEXT("%02d:%02d    %.1f    %s"), int32(S->Seconds) / 60, int32(S->Seconds) % 60, S->Bpm, *S->Key), 28 * U, White);
+		const double Shown = FMath::Max(0.0, Now); Text(&C, 520 * U, 514 * U, FString::Printf(TEXT("%02d:%02d"), int32(Shown) / 60, int32(Shown) % 60), 70 * U, White); Text(&C, 690 * U, 540 * U, FString::Printf(TEXT(".%03d"), int32(FMath::Frac(Shown) * 1000)), 36 * U, White);
+		Text(&C, W - 113 * U, 516 * U, FString::Printf(TEXT("%.1f"), S->Bpm * F.Tempo), 58 * U, White, 1); Text(&C, 170 * U, 518 * U, Track, FMath::Min(52.f, 172.f / FMath::Max(1,Track.Len())) * U, White, 1); Text(&C, W - 74 * U, 594 * U, TEXT("KEY"), 18 * U, Dim * 2, 1); Text(&C, W - 74 * U, 612 * U, S->Key, 48 * U, White, 1); Text(&C, 59 * U, 612 * U, TEXT("BEAT JUMP"), 15 * U, White, 1); Text(&C, 59 * U, 628 * U, TEXT("32"), 32 * U, White, 1);
+	}
+	else
+    {
+        Text(&C, W / 2, 246 * U, TEXT("Load a track"), 34 * U, Dim, 1);
+        Text(&C, 520 * U, 514 * U, TEXT("--:--"), 70 * U, Dim);
+        Text(&C, W - 113 * U, 518 * U, TEXT("---.-"), 48 * U, Dim, 1);
+    }
+	C.Flush_GameThread(true);
+	F.Screen->UpdateResourceImmediate(false);
+}
+
+void ABoothScreens::DrawJog(FPlayerFace& F, bool bPlaying)
+{
+	FTextureRenderTargetResource* R = F.Jog ? F.Jog->GameThread_GetRenderTargetResource() : nullptr; if (!R) return;
+	FCanvas C(R, nullptr, GetWorld(), GetWorld()->GetFeatureLevel()); C.Clear(FLinearColor(0.004f, 0.004f, 0.005f)); FTris T; const FVector2D M(128, 128);
+	T.Arc(M, 0, 62, 0, 360, FLinearColor(0.10f, 0.012f, 0.02f)); T.Arc(M, 0, 62, 200, 330, FLinearColor(0.42f, 0.07f, 0.02f)); T.Arc(M, 66, 72, 0, 360, bPlaying ? Red : Dim); T.Arc(M, 76, 98, F.Angle + 9, F.Angle + 351, White); T.Arc(M, 76, 98, F.Angle - 4, F.Angle + 4, Red);
+	T.Flush(&C); if (F.Song && !F.Song->bIncluded) Text(&C, 128, 116, F.Song->Title.Left(14), 20, White, 1); C.Flush_GameThread(true); F.Jog->UpdateResourceImmediate(false);
+}
+
+ABoothScreens* ABoothScreens::Get(const UObject* Ctx) { UWorld* W = Ctx ? Ctx->GetWorld() : nullptr; if (!W) return nullptr; TActorIterator<ABoothScreens> It(W); return It ? *It : nullptr; }
+void ABoothScreens::Zoom(int32 Steps)
+{
+	static const float Wide[] = { 2.5f, 4, 7, 11, 16, 24, 36, 60 }; int32 At = 0; for (int32 I = 1; I < 8; ++I) if (FMath::Abs(Wide[I] - Seconds) < FMath::Abs(Wide[At] - Seconds)) At = I;
+	Seconds = Wide[FMath::Clamp(At - Steps, 0, 7)]; bStale[0] = bStale[1] = bAgain = true;
+}
+static const FLinearColor PartTint[6] = { FLinearColor(.45f, .06f, .06f), FLinearColor(.05f, .16f, .7f), FLinearColor(.5f, .28f, .02f), FLinearColor(.05f, .4f, .32f), FLinearColor(.06f, .55f, .06f), FLinearColor(.28f, .3f, .36f) };
+void ABoothScreens::Whole(FCanvas* C, int32 D, float X0, float Y0, float W, float H, float U, bool bNow) const
+{
+	const ABoothDeck* B = ABoothDeck::Get(this); if (!B || !B->On[D] || B->On[D]->Seconds <= 0) return; const FBoothSong& S = *B->On[D]; const float Px = FMath::Max(1.5f, 2 * U), Wh = H - 5 * U, Mid = Y0 + Wh / 2, Half = Wh * .46f; const int32 Bars = W / Px;
+    FTris T;
+    T.T.Reserve(Bars*10+128);
+    T.Box(X0, Y0, W, H, FLinearColor(.0035f, .0035f, .0045f, .47f));
+    FBoothOverview& Overview = HudOverview[D];
+    Overview.Prepare(B->On[D], Px / W, Bars, true);
+    const float Edge = (bNow || B->Blending() ? B->Heard(D) : B->CuePoint(D)) / S.Seconds * W;
+    const float Soft = bNow ? 1.f : .72f;
+    for (int32 I = 0; I < Bars; ++I)
+    {
+        const FVector3f& Bar = Overview.Samples[I];
+        const float L = Bar.X, M = Bar.Y, Hi = Bar.Z;
+		const float X = I * Px, Q = X < Edge ? .22f : Soft; T.Wave(X0 + X, Mid, Px, L * Half, M * Half * .8f, Hi * Half * .5f, Q);
+	}
+	for (const FSongPhrase& P : S.Phrases) T.Box(X0 + P.Start / S.Seconds * W, Y0 + H - 4 * U, FMath::Max(1.f, float((P.End - P.Start) / S.Seconds) * W - 2 * U), 4 * U, PartTint[int32(P.Part)] * (bNow ? 1.4f : .9f));
+	const FLinearColor Pin = bNow || B->Blending() ? White : Amber; T.Box(X0 + Edge - 1.5f * U, Y0 - 3 * U, 3 * U, H + 6 * U, Pin); T.Tri(FVector2D(X0 + Edge - 8 * U, Y0 - 5 * U), FVector2D(X0 + Edge + 8 * U, Y0 - 5 * U), FVector2D(X0 + Edge, Y0 + 6 * U), Pin); T.Flush(C, true);
+}
+void ABoothScreens::Strip(FCanvas* C, int32 D, float X0, float Y0, float W, float H, float U) const
+{
+	const ABoothDeck* B = ABoothDeck::Get(this); if (!B || !B->On[D]) return; const FBoothSong& S = *B->On[D]; const double Now = B->Heard(D); const float Tempo = FMath::Max(.3f, B->Audio->Deck[D].Tempo.load()), PerSec = W / (Seconds * Tempo), Px = FMath::Max(1.5f, 1.6f * U), Half = H * .43f, Mid = Y0 + H * .5f, Play = W / 2;
+	const int32 Bars = W / Px, Cols = S.Wave.Num() / 3, Many = FMath::Max(1, FMath::CeilToInt(Px / PerSec * S.WavePerSecond)); FTris T; T.T.Reserve(Bars*10+128); T.Box(X0, Y0, W, H, FLinearColor(.0035f, .0035f, .0045f, .47f));
+	for (int32 I = 0; I < Bars; ++I)
+	{
+		const float X = I * Px; const double Sec = Now + (X - Play) / PerSec; const int32 K = FMath::FloorToInt(Sec * S.WavePerSecond / Many) * Many; if (K < 0 || K >= Cols) continue;
+		float L = 0, M = 0, Hi = 0; for (int32 N = K; N < FMath::Min(Cols, K + Many); ++N) { float a, b, c; S.Column(N, a, b, c); L = FMath::Max(L, a); M = FMath::Max(M, b); Hi = FMath::Max(Hi, c); }
+		T.Wave(X0 + X, Mid, Px, L * Half, M * Half * .86f, Hi * Half * .62f, 1);
+	}
+	for (int32 I = Algo::LowerBound(S.Beats, Now - Play / PerSec); I < S.Beats.Num() && S.Beats[I] <= Now + Play / PerSec; ++I) { const float X = Play + (S.Beats[I] - Now) * PerSec; const bool bOne = S.BeatNumber[I] == 1; if (X < 0 || X > W || (!bOne && Seconds > 14) || (Seconds > 40 && I % 16)) continue; for (float Y : { Y0, Y0 + H - 7 * U }) T.Box(X0 + X - U, Y, 2 * U, 7 * U, bOne ? Red : FLinearColor(.4f, .4f, .4f)); }
+	static const FLinearColor PartCol[6] = { FLinearColor(.45f, .06f, .06f), FLinearColor(.05f, .16f, .7f), FLinearColor(.5f, .28f, .02f), FLinearColor(.05f, .4f, .32f), FLinearColor(.06f, .55f, .06f), FLinearColor(.28f, .3f, .36f) };
+	for (const FSongPhrase& P : S.Phrases) { const float A = FMath::Clamp(Play + float(P.Start - Now) * PerSec, 0.f, W), Z = FMath::Clamp(Play + float(P.End - Now) * PerSec, 0.f, W); if (Z - A > 1) T.Box(X0 + A, D ? Y0 : Y0 + H - 3 * U, Z - A - 1, 3 * U, PartCol[int32(P.Part)]); }      // where the buildups and drops are: handy when zoomed out
+	const float Cue = Play + (B->CuePoint(D) - Now) * PerSec; if (Cue > 6 * U && Cue < W - 6 * U) T.Tri(FVector2D(X0 + Cue - 7 * U, Y0 + H), FVector2D(X0 + Cue + 7 * U, Y0 + H), FVector2D(X0 + Cue, Y0 + H - 11 * U), Amber);
+	T.Box(X0 + Play - 1.2f * U, Y0, 2.4f * U, H, Red); T.Flush(C, true);
+}
+void ABoothScreens::Tick(float Dt)
+{
+	Super::Tick(Dt);
+	const ABoothDeck* B = ABoothDeck::Get(this);
+	if (Record[0].IsValid()) TurnRecords(Dt, B);
+	if (Master < 1 || !Faces.IsValidIndex(Master) || !B || !B->Audio) return;
+	bool bGo[2] = {}, bWas[2] = {};
+	for (int32 D = 0; D < 2; ++D)
+	{
+		FPlayerFace& F = Faces[Master - 1 + D]; const FBoothVoice& V = B->Audio->Deck[D]; if (!B->On[D]) continue; const double Now = B->FilmClock >= 0 && B->Audio->Lead == D ? B->FilmClock : B->Heard(D); bWas[D] = F.Song != B->On[D] || F.At != Now || F.Tempo != V.Tempo || F.Cue != B->CuePoint(D) || F.bTransport != V.bRun;
+        bGo[D] = F.bTransport = V.bRun;
+        F.bBuiltIn = B->bOpening && B->Song == B->On[D];
+        F.Song = B->On[D]; F.At = Now; F.Tempo = V.Tempo; F.Cue = B->CuePoint(D); F.Angle = FMath::Fmod(F.At * 200.0, 360.0);
+		if (F.Wheel) { const FVector Axis = F.WheelRest.GetUnitAxis(EAxis::Z), P = F.WheelRest.TransformPosition(F.WheelMid); const FQuat Q(Axis, FMath::DegreesToRadians(F.Angle)); F.Wheel->SetWorldLocationAndRotation(P + Q.RotateVector(F.WheelRest.GetLocation() - P), Q * F.WheelRest.GetRotation()); }
+	}
+	if (bAgain) { bAgain = false; bWas[0] = bWas[1] = true; } bStale[0] |= bWas[0]; bStale[1] |= bWas[1]; Wait -= Dt; if (Wait > 0) return; const bool bBoth = bStale[0] && bStale[1]; Wait = 1.f / FMath::Max(5.f, DrawsPerSecond) / (bBoth ? 2 : 1);      // two decks going: they take turns
+	Turn = bStale[1 - Turn] ? 1 - Turn : Turn; if (!bStale[Turn]) return; bStale[Turn] = false; FPlayerFace& F = Faces[Master - 1 + Turn]; Draw(F, Master + Turn, bGo[Turn]); DrawJog(F, bGo[Turn]);
+}
