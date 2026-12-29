@@ -10,13 +10,13 @@ Start with the [code tour](README.md#follow-a-track-through-the-game) or trace a
 
 ## Check your work
 
-Run the checks from the repository root with Python 3 and a C++17 compiler. The macOS importer tests also require the Xcode Command Line Tools with C++20 support.
+Run the checks from the repository root with Python 3.7 or newer and a C++17 compiler. The macOS importer tests also require the Xcode Command Line Tools with C++20 support.
 
 ```sh
 python3 -IBu tests/check.py
 ```
 
-On Linux, this checks the portable lighting example. On macOS, it also runs the importer tests. Neither path builds the full Unreal game or exercises a physical lighting rig.
+On Linux, this checks the lighting example and lamp behavior. On macOS, it also runs the importer tests. Neither path builds the full Unreal game or exercises a physical lighting rig.
 
 ## Open a pull request
 

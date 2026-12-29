@@ -30,7 +30,7 @@ The [example guide](examples/README.md) explains the brightness scale, shows all
 
 ## Run the checks
 
-With Python 3 and a C++17 compiler, run the following from the repository root. On macOS, install the Xcode Command Line Tools for the importer tests.
+With Python 3.7 or newer and a C++17 compiler, run the following from the repository root. On macOS, the importer tests also require Xcode Command Line Tools with C++20 support.
 
 ```sh
 python3 -IBu tests/check.py
