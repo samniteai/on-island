@@ -25,20 +25,27 @@ struct FBoothSnareSpace
     }
 
     bool Active() const { return Remaining > 0; }
+
     FORCEINLINE void Run(float Send, bool bPlaying, float Open, float& Left, float& Right)
     {
-        if (Send != 0.f) Remaining = Drain;
-        if (Remaining > 0) --Remaining;
-        if (bPlaying) Age = 0;
-        else if (Age < Length) ++Age;
+        if (Send != 0.f)
+            Remaining = Drain;
+        if (Remaining > 0)
+            --Remaining;
+        if (bPlaying)
+            Age = 0;
+        else if (Age < Length)
+            ++Age;
         const float Goal = bPlaying ? Early : MaxGain * (1.f - FMath::SmoothStep(.24f, 1.f, float(Age) / Length));
         Gain += (Goal - Gain) * Smooth;
-        if (Gain < 1.e-6f && Goal == 0.f) Gain = 0.f;
+        if (Gain < 1.e-6f && Goal == 0.f)
+            Gain = 0.f;
         // Flush the delay lines even after the audible envelope ends.
         Room.Run(Send * Open, Send * Open, Left, Right);
         Left *= Gain * Open;
         Right *= Gain * Open;
     }
+
 private:
     FBoothRoom Room;
     int32 Drain = 0, Remaining = 0, Length = 1, Age = 1;

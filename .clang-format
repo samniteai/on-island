@@ -1,0 +1,32 @@
+# Keep Unreal's generated header last and leave the engine macros on their own lines.
+BasedOnStyle: Microsoft
+ColumnLimit: 116
+IndentWidth: 4
+TabWidth: 4
+AccessModifierOffset: -4
+UseTab: Never
+NamespaceIndentation: All
+PointerAlignment: Left
+SortIncludes: Never
+FixNamespaceComments: false
+BreakStringLiterals: false
+AllowShortFunctionsOnASingleLine: InlineOnly
+AllowShortLambdasOnASingleLine: Inline
+AlignTrailingComments: false
+StatementMacros:
+  - GENERATED_BODY
+  - UCLASS
+  - USTRUCT
+  - UENUM
+  - UPROPERTY
+  - UFUNCTION
+  - UE_DEPRECATED
+  - DECLARE_LOG_CATEGORY_EXTERN
+  - DEFINE_LOG_CATEGORY
+  - IMPLEMENT_PRIMARY_GAME_MODULE
+  - IMPLEMENT_MODULE
+---
+Language: ObjC
+BreakBeforeBraces: Attach
+NamespaceIndentation: None
+ObjCBlockIndentWidth: 4

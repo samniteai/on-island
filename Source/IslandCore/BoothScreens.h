@@ -6,7 +6,11 @@
 #include "BoothPlatter.h"
 #include "BoothScreens.generated.h"
 
-class UTextureRenderTarget2D; class UMaterialInstanceDynamic; class UStaticMeshComponent; class UCanvas; class UFont;
+class UTextureRenderTarget2D;
+class UMaterialInstanceDynamic;
+class UStaticMeshComponent;
+class UCanvas;
+class UFont;
 
 // One immutable, width-specific reduction per display. Weak ownership is
 // important here. The overview should never keep an old PCM buffer alive.
@@ -21,48 +25,73 @@ struct FBoothOverview
 USTRUCT()
 struct FPlayerFace
 {
-	GENERATED_BODY()
-	UPROPERTY() TObjectPtr<UTextureRenderTarget2D> Screen;
-	UPROPERTY() TObjectPtr<UTextureRenderTarget2D> Jog;
-	UPROPERTY() TArray<TObjectPtr<UMaterialInstanceDynamic>> Mats;
-	UPROPERTY() TObjectPtr<UStaticMeshComponent> Wheel;
+    GENERATED_BODY()
+    UPROPERTY()
+    TObjectPtr<UTextureRenderTarget2D> Screen;
+    UPROPERTY()
+    TObjectPtr<UTextureRenderTarget2D> Jog;
+    UPROPERTY()
+    TArray<TObjectPtr<UMaterialInstanceDynamic>> Mats;
+    UPROPERTY()
+    TObjectPtr<UStaticMeshComponent> Wheel;
     FBoothOverview Overview;
     bool bTransport = false, bBuiltIn = false;
-	FVector WheelMid = FVector::ZeroVector; FTransform WheelRest; float Angle = 0; TSharedPtr<FBoothSong> Song; double At = 0, Cue = -1; FString Id; float Tempo = 1;
+    FVector WheelMid = FVector::ZeroVector;
+    FTransform WheelRest;
+    float Angle = 0;
+    TSharedPtr<FBoothSong> Song;
+    double At = 0, Cue = -1;
+    FString Id;
+    float Tempo = 1;
 };
 
-/** Finds the players by their tags P1 to P4. The master player shows the song that is playing; the others hold the next ones. */
+/** Finds the players by their tags P1 to P4. The master player shows the song that is playing; the others hold the
+ * next ones. */
 UCLASS()
 class ABoothScreens : public AActor
 {
-	GENERATED_BODY()
+    GENERATED_BODY()
 public:
-	ABoothScreens();
-	virtual void BeginPlay() override;
-	virtual void Tick(float Dt) override;
-	static ABoothScreens* Get(const UObject* World);
-	TOptional<FVector> PlayerAnchor[2], MixerEdge;
-	FVector MixerTop = FVector::ZeroVector;
-	TOptional<FVector> RollAnchor;     // world position of the effects unit's upper lip
-	void Zoom(int32 Steps);                                                                      // + closer, - further out. Both decks together, so the beats stay comparable
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Booth") float Seconds = 7;            // how much music fits across the screen
-	void Whole(FCanvas* C, int32 Deck, float X, float Y, float W, float H, float U, bool bNow) const;      // the whole song as one bar: where you are, or where it will come in
-	void Strip(FCanvas* C, int32 Deck, float X, float Y, float W, float H, float U) const;      // the same waveform straight onto the player's view, every frame                                                         // a deck's screen, for the strip at the top of the view
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Booth") int32 Master = 2;             // deck 1 is this player, deck 2 the one on the other side of the mixer
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Booth") FIntPoint ScreenSize = FIntPoint(1280, 720);
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Booth") TArray<FString> Waiting;   // song ids for the other players
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Booth") float DrawsPerSecond = 30;
+    ABoothScreens();
+    virtual void BeginPlay() override;
+    virtual void Tick(float Dt) override;
+    static ABoothScreens* Get(const UObject* World);
+    TOptional<FVector> PlayerAnchor[2], MixerEdge;
+    FVector MixerTop = FVector::ZeroVector;
+    TOptional<FVector> RollAnchor; // world position of the effects unit's upper lip
+    void Zoom(int32 Steps); // + closer, - further out. Both decks together, so the beats stay comparable
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Booth")
+    float Seconds = 7; // how much music fits across the screen
+    void Whole(FCanvas* C, int32 Deck, float X, float Y, float W, float H, float U,
+               bool bNow) const; // the whole song as one bar: where you are, or where it will come in
+    void Strip(FCanvas* C, int32 Deck, float X, float Y, float W, float H,
+               float U) const; // the same waveform straight onto the player's view, every frame // a deck's screen,
+                               // for the strip at the top of the view
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Booth")
+    int32 Master = 2; // deck 1 is this player, deck 2 the one on the other side of the mixer
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Booth")
+    FIntPoint ScreenSize = FIntPoint(1280, 720);
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Booth")
+    TArray<FString> Waiting; // song ids for the other players
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Booth")
+    float DrawsPerSecond = 30;
+
 private:
-	TWeakObjectPtr<UStaticMeshComponent> Record[2];
-	FBoothPlatter Motor[2];
-	void InstallTurntables();
-	void TurnRecords(float Dt, const class ABoothDeck* Booth);
-	bool HasRecord(int32 I) const { return (I == 0 && Record[0].IsValid()) || (I == 3 && Record[1].IsValid()); }
-	UPROPERTY() TArray<FPlayerFace> Faces;
+    TWeakObjectPtr<UStaticMeshComponent> Record[2];
+    FBoothPlatter Motor[2];
+    void InstallTurntables();
+    void TurnRecords(float Dt, const class ABoothDeck* Booth);
+
+    bool HasRecord(int32 I) const { return (I == 0 && Record[0].IsValid()) || (I == 3 && Record[1].IsValid()); }
+    UPROPERTY()
+    TArray<FPlayerFace> Faces;
     mutable FBoothOverview HudOverview[2];
-	UPROPERTY() TObjectPtr<UFont> Font;
-	float Wait = 0; int32 Turn = 0; bool bStale[2] = {}, bAgain = false;
-	void Draw(FPlayerFace& F, int32 Number, bool bPlaying);
-	void DrawJog(FPlayerFace& F, bool bPlaying);
-	void Text(FCanvas* C, float X, float Y, const FString& S, float Px, FLinearColor Col, int32 Align = 0);
+    UPROPERTY()
+    TObjectPtr<UFont> Font;
+    float Wait = 0;
+    int32 Turn = 0;
+    bool bStale[2] = {}, bAgain = false;
+    void Draw(FPlayerFace& F, int32 Number, bool bPlaying);
+    void DrawJog(FPlayerFace& F, bool bPlaying);
+    void Text(FCanvas* C, float X, float Y, const FString& S, float Px, FLinearColor Col, int32 Align = 0);
 };

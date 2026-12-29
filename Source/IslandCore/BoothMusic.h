@@ -12,15 +12,24 @@ namespace BoothMusic
     inline bool bGuide = false, bFindingXML = false, bFromFindXML = false;
     inline int32 Focus = 0;
     inline constexpr int32 BrowseRow = 2, IncludedRow = 3, LibraryActions = 4, GuideActions = 5;
-    inline int32 Actions() { return bGuide ? GuideActions : LibraryActions; }
+
+    inline int32 Actions()
+    {
+        return bGuide ? GuideActions : LibraryActions;
+    }
+
     // Order on screen is independent of the stored library identifiers.
-    inline Source SourceAt(int32 Row) {
+    inline Source SourceAt(int32 Row)
+    {
         return Row == 0 ? Source::Rekordbox : Row == 1 ? Source::Local : Source::Demo;
     }
-    inline int32 RowFor(Source S) {
+
+    inline int32 RowFor(Source S)
+    {
         return S == Source::Rekordbox ? 0 : S == Source::Local ? 1 : IncludedRow;
     }
-    inline FVector2D LastMouse(-1,-1);
+
+    inline FVector2D LastMouse(-1, -1);
     inline bool bTrackMouse = false;
     inline FString Problem;
 
@@ -32,14 +41,22 @@ namespace BoothMusic
     void Activate(int32 Row);
     void Back();
     void Cancel();
-    inline Source BrowseSource() {
+
+    inline Source BrowseSource()
+    {
         return !Problem.IsEmpty() ? Pending : Source::Local;
     }
-    inline const TCHAR* Name(Source S) {
-        switch (S) {
-            case Source::Rekordbox: return TEXT("rekordbox");
-            case Source::Local: return TEXT("Music folder");
-            default: return TEXT("Included track");
+
+    inline const TCHAR* Name(Source S)
+    {
+        switch (S)
+        {
+        case Source::Rekordbox:
+            return TEXT("rekordbox");
+        case Source::Local:
+            return TEXT("Music folder");
+        default:
+            return TEXT("Included track");
         }
     }
 }

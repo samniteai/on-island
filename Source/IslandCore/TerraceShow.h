@@ -9,11 +9,15 @@ class ATerraceShow : public ABoothShow
 {
     GENERATED_BODY()
 public:
-    UPROPERTY(EditAnywhere, Category = "Terrace") bool bPoolCourt = false;
+    UPROPERTY(EditAnywhere, Category = "Terrace")
+    bool bPoolCourt = false;
+
 protected:
     virtual void Hang() override;
     virtual void MoveLamps(float Dt) override;
+
 private:
-    UPROPERTY() TObjectPtr<UMaterialParameterCollection> CrowdDials;
+    UPROPERTY()
+    TObjectPtr<UMaterialParameterCollection> CrowdDials;
     float Sweep = 0.f;
 };

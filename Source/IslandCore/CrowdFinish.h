@@ -18,8 +18,10 @@ namespace CrowdFinish
 #if !UE_BUILD_SHIPPING
         bDisable |= FParse::Param(FCommandLine::Get(), TEXT("NoBlink"));
 #endif
-        if (Name.Contains(TEXT("Shades"))) Finish->SetScalarParameterValue(TEXT("WearShades"), 1.f);
-        if (bDisable) Finish->SetScalarParameterValue(TEXT("UseLids"), 0.f);
+        if (Name.Contains(TEXT("Shades")))
+            Finish->SetScalarParameterValue(TEXT("WearShades"), 1.f);
+        if (bDisable)
+            Finish->SetScalarParameterValue(TEXT("UseLids"), 0.f);
     }
 
     class FOutfits
@@ -32,24 +34,25 @@ namespace CrowdFinish
         explicit FOutfits(AActor* InOwner) : Owner(InOwner)
         {
 #if !UE_BUILD_SHIPPING
-            if (FParse::Param(FCommandLine::Get(), TEXT("ClassicDancers"))) return;
+            if (FParse::Param(FCommandLine::Get(), TEXT("ClassicDancers")))
+                return;
 #endif
-            Parent = LoadObject<UMaterialInterface>(nullptr,
-                TEXT("/Game/Crowd/Nightshift/M_Dancer.M_Dancer"));
+            Parent = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Crowd/Nightshift/M_Dancer.M_Dancer"));
         }
 
         UMaterialInterface* For(UMaterialInterface* Original, int32 Detail, bool bFixed)
         {
             // Only L0 retains both eyelid loops on every body. The lower detail
             // meshes also avoid any extra work in the large, distant batches.
-            if (!Parent || !Original || Detail != 0 || bFixed) return Original;
-            if (UMaterialInterface** Found = Looks.Find(Original)) return *Found;
+            if (!Parent || !Original || Detail != 0 || bFixed)
+                return Original;
+            if (UMaterialInterface** Found = Looks.Find(Original))
+                return *Found;
             // Explicitly limit this to the ordinary shared wardrobe. Special guests
             // and any future character with a separate material keep their authoring.
             const FString Path = Original->GetPathName();
             UMaterialInterface* Result = Original;
-            if (Path.StartsWith(TEXT("/Game/Crowd/MI_Female_")) ||
-                Path.StartsWith(TEXT("/Game/Crowd/MI_Male_")) ||
+            if (Path.StartsWith(TEXT("/Game/Crowd/MI_Female_")) || Path.StartsWith(TEXT("/Game/Crowd/MI_Male_")) ||
                 Path.StartsWith(TEXT("/Game/Crowd/ClubMen/MI_GP_")))
             {
                 if (UMaterialInstanceDynamic* Finish = UMaterialInstanceDynamic::Create(Parent, Owner))

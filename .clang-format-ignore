@@ -1,0 +1,5 @@
+# Position tables are arranged in rows for direct comparison with exported data.
+Source/IslandCore/BoothDensityData.inl
+Source/IslandCore/BoothHillsidePlaces.inl
+Source/IslandCore/BoothSocialPlaces.inl
+Source/IslandCore/LoftFloor.inl

@@ -7,15 +7,21 @@
 UCLASS()
 class ALoftShow : public ABoothShow
 {
-	GENERATED_BODY()
+    GENERATED_BODY()
 public:
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Booth") float GlassPower = 1.f;
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Booth") float CrowdLight = .78f;
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Booth")
+    float GlassPower = 1.f;
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Booth")
+    float CrowdLight = .78f;
+
 protected:
-	virtual void Hang() override;
-	virtual void MoveLamps(float Dt) override;
+    virtual void Hang() override;
+    virtual void MoveLamps(float Dt) override;
+
 private:
-	UPROPERTY() TObjectPtr<UMaterialParameterCollection> Rig;
-	UPROPERTY() TArray<TObjectPtr<class UPointLightComponent>> House;
-	TArray<float> HouseFull;
+    UPROPERTY()
+    TObjectPtr<UMaterialParameterCollection> Rig;
+    UPROPERTY()
+    TArray<TObjectPtr<class UPointLightComponent>> House;
+    TArray<float> HouseFull;
 };

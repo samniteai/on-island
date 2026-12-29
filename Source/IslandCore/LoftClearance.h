@@ -15,13 +15,14 @@ namespace LoftClearance
     // The seven stationary marks all face -X. Include fingertips above the cap.
     inline int ClearClip(const BoothGroove::FStyle& Dancer, int Clip)
     {
-        const auto Fits = [&](int Id)
-        {
+        const auto Fits = [&](int Id) {
             const auto& R = BoothGroove::Reach(Dancer.Woman, Id);
             return BoothGroove::Max(R.Low.Front, R.High.Front) <= Dancer.Space.Front;
         };
-        if (Fits(Clip)) return Clip;
-        if (BoothGroove::Up(Clip)) return Fits(6) ? 6 : 22;
+        if (Fits(Clip))
+            return Clip;
+        if (BoothGroove::Up(Clip))
+            return Fits(6) ? 6 : 22;
         return Fits(32) && (Dancer.Seed & 1u) ? 32 : 31;
     }
 }

@@ -17,7 +17,7 @@ int main(int argc, char** argv) {
         const std::string home(argv[1]), dir = home + "/Index";
         if (std::string(argv[2]) == "--find") {
             const auto path = IslandLibrary::FindXML(home);
-            printf("%s",path.c_str());
+            printf("%s", path.c_str());
             return 0;
         }
         NSString* folder = [NSString stringWithUTF8String:dir.c_str()];
@@ -25,34 +25,48 @@ int main(int argc, char** argv) {
         NSMutableArray* results = [NSMutableArray array];
         // Neither an old catalog nor detection alone should arm a deck.
         for (NSString* key in Index(folder)[@"songs"])
-            assert(IslandLibrary::Track(dir,key.UTF8String).empty());
-        for (int i=2; i<argc; ++i) @autoreleasepool {
-            NSDictionary* before = Index(folder);
-            const std::string choice(argv[i]);
-            const auto source = choice == "--general" ? IslandLibrary::Source::Local :
-                choice == "--retired" ? static_cast<IslandLibrary::Source>(1) : IslandLibrary::Source::Rekordbox;
-            auto s = IslandLibrary::Scan(dir,home,source == IslandLibrary::Source::Rekordbox ? choice : "",source);
-            NSDictionary* catalog = Index(folder);
-            if (!s.updated) assert((!before && !catalog) || [catalog isEqual:before]);
-            NSMutableArray* decoded = [NSMutableArray array];
-            for (NSString* key in catalog[@"lists"][0][@"ids"]) {
-                auto json = IslandLibrary::Track(dir,key.UTF8String);
-                if (json.empty()) { assert(!s.updated); continue; }
-                assert(!s.invalidated);
-                NSData* bytes = [NSData dataWithBytes:json.data() length:json.size()];
-                NSDictionary* song = [NSJSONSerialization JSONObjectWithData:bytes options:0 error:nil];
-                std::vector<int16_t> samples;
-                std::vector<uint8_t> waveform;
-                assert(IslandAudio::Decode([song[@"localFile"] UTF8String],samples,waveform));
-                assert(samples.size() == 2 * 44100 * 8 && !waveform.empty());
-                [decoded addObject:song];
+            assert(IslandLibrary::Track(dir, key.UTF8String).empty());
+        for (int i = 2; i < argc; ++i)
+            @autoreleasepool {
+                NSDictionary* before = Index(folder);
+                const std::string choice(argv[i]);
+                const auto source = choice == "--general"   ? IslandLibrary::Source::Local
+                                    : choice == "--retired" ? static_cast<IslandLibrary::Source>(1)
+                                                            : IslandLibrary::Source::Rekordbox;
+                auto s = IslandLibrary::Scan(dir, home, source == IslandLibrary::Source::Rekordbox ? choice : "",
+                                             source);
+                NSDictionary* catalog = Index(folder);
+                if (!s.updated)
+                    assert((!before && !catalog) || [catalog isEqual:before]);
+                NSMutableArray* decoded = [NSMutableArray array];
+                for (NSString* key in catalog[@"lists"][0][@"ids"]) {
+                    auto json = IslandLibrary::Track(dir, key.UTF8String);
+                    if (json.empty()) {
+                        assert(!s.updated);
+                        continue;
+                    }
+                    assert(!s.invalidated);
+                    NSData* bytes = [NSData dataWithBytes:json.data() length:json.size()];
+                    NSDictionary* song = [NSJSONSerialization JSONObjectWithData:bytes options:0 error:nil];
+                    std::vector<int16_t> samples;
+                    std::vector<uint8_t> waveform;
+                    assert(IslandAudio::Decode([song[@"localFile"] UTF8String], samples, waveform));
+                    assert(samples.size() == 2 * 44100 * 8 && !waveform.empty());
+                    [decoded addObject:song];
+                }
+                [results addObject:@{
+                    @"message" : [NSString stringWithUTF8String:s.message.c_str()],
+                    @"updated" : @(s.updated),
+                    @"invalidated" : @(s.invalidated),
+                    @"decoded" : decoded
+                }];
             }
-            [results addObject:@{@"message":[NSString stringWithUTF8String:s.message.c_str()],
-                @"updated":@(s.updated), @"invalidated":@(s.invalidated), @"decoded":decoded}];
-        }
-        NSDictionary* output = @{@"rekordbox":@(d.rekordbox), @"xml":@(d.xml),
-                                 @"analysis":@(d.analysis), @"scans":results};
+        NSDictionary* output =
+            @{@"rekordbox" : @(d.rekordbox),
+              @"xml" : @(d.xml),
+              @"analysis" : @(d.analysis),
+              @"scans" : results};
         NSData* data = [NSJSONSerialization dataWithJSONObject:output options:0 error:nil];
-        assert(data.length && fwrite(data.bytes,1,data.length,stdout) == data.length);
+        assert(data.length && fwrite(data.bytes, 1, data.length, stdout) == data.length);
     }
 }

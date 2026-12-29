@@ -1,17 +1,22 @@
 // Included with the crate implementation to share its input and scan gates.
 namespace BoothMusic
 {
-    static FString Preference() { return ABoothDeck::MusicSettingsDir() / TEXT("music-source.txt"); }
+    static FString Preference()
+    {
+        return ABoothDeck::MusicSettingsDir() / TEXT("music-source.txt");
+    }
 
     static bool Remember(Source S)
     {
-        const TCHAR* Key = S == Source::Local ? TEXT("local") : S == Source::Demo ? TEXT("included") :
-            bManual ? TEXT("xml") : TEXT("rekordbox");
+        const TCHAR* Key = S == Source::Local  ? TEXT("local")
+                           : S == Source::Demo ? TEXT("included")
+                           : bManual           ? TEXT("xml")
+                                               : TEXT("rekordbox");
         IFileManager& Files = IFileManager::Get();
         const FString Path = Preference(), Temp = Path + TEXT(".tmp");
-        return Files.MakeDirectory(*ABoothDeck::MusicSettingsDir(), true)
-            && FFileHelper::SaveStringToFile(Key, *Temp, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM)
-            && Files.Move(*Path, *Temp, true);
+        return Files.MakeDirectory(*ABoothDeck::MusicSettingsDir(), true) &&
+               FFileHelper::SaveStringToFile(Key, *Temp, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM) &&
+               Files.Move(*Path, *Temp, true);
     }
 
     static void Open()
@@ -22,33 +27,42 @@ namespace BoothMusic
         bTrackMouse = false;
         Focus = RowFor(bPrevious ? Active : Source::Rekordbox);
         bVisible = true;
-        UE_LOG(LogBooth, Display, TEXT("Music picker ready. rekordbox=%d focus=%d"),
-            int32(Found.rekordbox), Focus);
+        UE_LOG(LogBooth, Display, TEXT("Music picker ready. rekordbox=%d focus=%d"), int32(Found.rekordbox), Focus);
     }
 
     void Begin(bool bAtTitle)
     {
-        if (bIslandScanned || bIslandScanning) return;
+        if (bIslandScanned || bIslandScanning)
+            return;
         bIslandScanned = true;
         const bool bStudio = !ABoothDeck::ConfiguredMakerRoot().IsEmpty();
         FString Key;
         FFileHelper::LoadFileToString(Key, *Preference(), FFileHelper::EHashOptions::None, FILEREAD_Silent);
         Key.TrimStartAndEndInline();
         // A cached index alone identifies neither a source nor consent.
-        if (Key.IsEmpty() && bStudio) Key = TEXT("rekordbox");
+        if (Key.IsEmpty() && bStudio)
+            Key = TEXT("rekordbox");
         bManual = Key == TEXT("xml");
-        bPrevious = bManual || Key == TEXT("rekordbox")
-            || Key == TEXT("local") || Key == TEXT("included");
-        Active = Key == TEXT("local") ? Source::Local :
-            !bPrevious || Key == TEXT("included") ? Source::Demo : Source::Rekordbox;
+        bPrevious = bManual || Key == TEXT("rekordbox") || Key == TEXT("local") || Key == TEXT("included");
+        Active = Key == TEXT("local")                    ? Source::Local
+                 : !bPrevious || Key == TEXT("included") ? Source::Demo
+                                                         : Source::Rekordbox;
         Pending = Active;
 #if PLATFORM_MAC || PLATFORM_WINDOWS
         // Detect checks only known locations. Actual music files wait for consent.
         Found = IslandLibrary::Detect(TCHAR_TO_UTF8(*ABoothDeck::LibraryHome()));
 #endif
         Found.rekordbox |= bStudio;
-        if (!bPrevious && bAtTitle) { Open(); return; }
-        if (Active == Source::Demo) { FBoothCrate::Status = TEXT("INCLUDED TRACK"); return; }
+        if (!bPrevious && bAtTitle)
+        {
+            Open();
+            return;
+        }
+        if (Active == Source::Demo)
+        {
+            FBoothCrate::Status = TEXT("INCLUDED TRACK");
+            return;
+        }
         FBoothCrate::Refresh();
     }
 
@@ -62,32 +76,39 @@ namespace BoothMusic
 
     void Cancel()
     {
-        if (bGuide) {
+        if (bGuide)
+        {
             Open();
             Focus = RowFor(Source::Rekordbox);
-        } else Back();
+        }
+        else
+            Back();
     }
 
     bool CanStartEarly()
     {
-        return bIslandScanning && !bIslandPicking && !bStartEarly &&
-            FPlatformTime::Seconds() >= EarlyAfter;
+        return bIslandScanning && !bIslandPicking && !bStartEarly && FPlatformTime::Seconds() >= EarlyAfter;
     }
 
     void StartEarly()
     {
-        if (!CanStartEarly()) return;
+        if (!CanStartEarly())
+            return;
         bStartEarly = true;
         // Keep the pending source and a single worker. Never let an old index
         // start a song from a different drive during a reconnect.
         bGuide = bVisible = bFromFindXML = false;
         Problem.Reset();
         FBoothCrate::Status = TEXT("FINDING SONGS   /   PLAY WITH THE INCLUDED TRACK");
-        if (FBoothCrate::Get().bReady) {
+        if (FBoothCrate::Get().bReady)
+        {
             FBoothCrate::Get() = FBoothCrate();
-            for (TObjectIterator<ABoothHud> H; H; ++H) {
-                if (H->List) H->List->Refound(FString());
-                if (ABoothDeck* D=ABoothDeck::Get(*H)) D->LibraryRefreshed();
+            for (TObjectIterator<ABoothHud> H; H; ++H)
+            {
+                if (H->List)
+                    H->List->Refound(FString());
+                if (ABoothDeck* D = ABoothDeck::Get(*H))
+                    D->LibraryRefreshed();
             }
         }
     }
@@ -95,20 +116,25 @@ namespace BoothMusic
     static void Browse(Source Pick, bool bDrive = false)
     {
 #if PLATFORM_MAC || PLATFORM_WINDOWS
-            bIslandPicking = true;
-            auto Finished = [Pick](std::string Path) {
-                AsyncTask(ENamedThreads::GameThread, [Pick, Path] {
-                    bIslandPicking = false;
-                    if (Path.empty() || FBoothCrate::bLeaving || IsEngineExitRequested()) return;
-                    Pending = Pick;
-                    bManual = Pick == Source::Rekordbox;
-                    FBoothCrate::Refresh(UTF8_TO_TCHAR(Path.c_str()));
-                });
-            };
+        bIslandPicking = true;
+        auto Finished = [Pick](std::string Path) {
+            AsyncTask(ENamedThreads::GameThread, [Pick, Path] {
+                bIslandPicking = false;
+                if (Path.empty() || FBoothCrate::bLeaving || IsEngineExitRequested())
+                    return;
+                Pending = Pick;
+                bManual = Pick == Source::Rekordbox;
+                FBoothCrate::Refresh(UTF8_TO_TCHAR(Path.c_str()));
+            });
+        };
 #if PLATFORM_MAC
-            if (bDrive) { IslandLibrary::ChooseDrive(Finished); return; }
+        if (bDrive)
+        {
+            IslandLibrary::ChooseDrive(Finished);
+            return;
+        }
 #endif
-            IslandLibrary::Choose(Finished, Pick);
+        IslandLibrary::Choose(Finished, Pick);
 #endif
     }
 
@@ -122,11 +148,14 @@ namespace BoothMusic
         const FString Home = ABoothDeck::LibraryHome();
         Async(EAsyncExecution::Thread, [Home] {
             const auto Path = IslandLibrary::FindXML(TCHAR_TO_UTF8(*Home));
-            if (IsEngineExitRequested() || FBoothCrate::bLeaving) return;
+            if (IsEngineExitRequested() || FBoothCrate::bLeaving)
+                return;
             AsyncTask(ENamedThreads::GameThread, [Path] {
                 bIslandPicking = bFindingXML = false;
-                if (IsEngineExitRequested() || FBoothCrate::bLeaving) return;
-                if (Path.empty()) {
+                if (IsEngineExitRequested() || FBoothCrate::bLeaving)
+                    return;
+                if (Path.empty())
+                {
                     // Never reconnect an old library in place of a missing export.
                     Problem = TEXT("No XML found. Save it in Music or choose it manually.");
                     Focus = 0;
@@ -143,23 +172,38 @@ namespace BoothMusic
 
     void Activate(int32 Row)
     {
-        if (!bVisible || FBoothCrate::Checking() || Row < 0 || Row >= Actions()) return;
+        if (!bVisible || FBoothCrate::Checking() || Row < 0 || Row >= Actions())
+            return;
         Focus = Row;
-        if (bGuide) {
-            if (Row == 4) { Cancel(); return; }
+        if (bGuide)
+        {
+            if (Row == 4)
+            {
+                Cancel();
+                return;
+            }
 #if PLATFORM_MAC
-            if (Row == 0) { FindExport(); return; }
+            if (Row == 0)
+            {
+                FindExport();
+                return;
+            }
 #endif
             bFromFindXML = false;
             Problem.Reset();
-            if (Row == 1 || Row == 3) { Browse(Source::Rekordbox, Row == 3); return; }
+            if (Row == 1 || Row == 3)
+            {
+                Browse(Source::Rekordbox, Row == 3);
+                return;
+            }
             Pending = Source::Rekordbox;
             bManual = false;
             FBoothCrate::Refresh();
             return;
         }
 #if PLATFORM_MAC
-        if (SourceAt(Row) == Source::Rekordbox) {
+        if (SourceAt(Row) == Source::Rekordbox)
+        {
             Problem.Reset();
             bGuide = true;
             bTrackMouse = false;
@@ -167,7 +211,11 @@ namespace BoothMusic
             return;
         }
 #endif
-        if (Row == BrowseRow) { Browse(BrowseSource()); return; }
+        if (Row == BrowseRow)
+        {
+            Browse(BrowseSource());
+            return;
+        }
         Pending = SourceAt(Row);
         bManual = false;
         FBoothCrate::Refresh();
@@ -176,7 +224,10 @@ namespace BoothMusic
 
 void FBoothCrate::Connect()
 {
-    if (Checking() || bIslandScanning) return;
-    if (BoothMusic::bVisible) BoothMusic::Back();
-    else BoothMusic::Open();
+    if (Checking() || bIslandScanning)
+        return;
+    if (BoothMusic::bVisible)
+        BoothMusic::Back();
+    else
+        BoothMusic::Open();
 }

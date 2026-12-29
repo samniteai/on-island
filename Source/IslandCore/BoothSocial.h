@@ -12,42 +12,53 @@ namespace BoothSocial
         signed char Next, Previous, Outside;
         unsigned char Role, Size, Group;
     };
+
     inline constexpr FMember Members[] = {
-        #include "BoothSocialPlaces.inl"
+#include "BoothSocialPlaces.inl"
     };
 
     // Match whole groups once, after named guests, posts and stage leads have
     // been cast. A revised map can lose a table without stranding its listener.
-    template <class Find, class Seat>
-    inline int Place(BoothGroove::ERoom Room, Find Locate, Seat Assign)
+    template <class Find, class Seat> inline int Place(BoothGroove::ERoom Room, Find Locate, Seat Assign)
     {
         int Groups = 0;
         for (int Start = 0; Start < int(sizeof(Members) / sizeof(*Members)); Start += Members[Start].Size)
         {
             const auto& A = Members[Start];
-            if (A.Room != Room) continue;
+            if (A.Room != Room)
+                continue;
             int Match[3];
             bool Complete = true;
             for (int I = 0; I < A.Size; ++I)
             {
                 Match[I] = Locate(Members[Start + I]);
-                if (Match[I] < 0) { Complete = false; break; }
+                if (Match[I] < 0)
+                {
+                    Complete = false;
+                    break;
+                }
             }
-            if (!Complete) continue;
-            for (int I = 0; I < A.Size; ++I) Assign(Match[I], Start + I);
+            if (!Complete)
+                continue;
+            for (int I = 0; I < A.Size; ++I)
+                Assign(Match[I], Start + I);
             ++Groups;
         }
         return Groups;
     }
 
-    struct FPose { int Clip; float Gaze; };
+    struct FPose
+    {
+        int Clip;
+        float Gaze;
+    };
 
     // An exchange has an opening gesture, a quieter response, then the next
     // person takes over. Vary the duration, order and spacing between groups.
     // The conversation runs on room time. Their weight shifts still follow
     // the actual beat through the same pose texture as the rest of the room.
-    inline FPose Pose(const FMember& A, const BoothGroove::FStyle& Style, float Seconds,
-                      float DropAge = -1.f, int Drop = 0)
+    inline FPose Pose(const FMember& A, const BoothGroove::FStyle& Style, float Seconds, float DropAge = -1.f,
+                      int Drop = 0)
     {
         using BoothGroove::Unit;
         const unsigned Key = 73u + A.Group * 193u;
@@ -60,8 +71,8 @@ namespace BoothSocial
         const bool Active = Lead == A.Role;
         const bool Pause = (Turn + int(Key)) % 5 == 4;
         const float Lag = .04f + .07f * Unit(Style.Seed + Moment);
-        const bool Glance = DropAge >= .18f + Lag * 4.f && DropAge < 3.7f + Lag * 5.f &&
-            Unit(Key + 439u * unsigned(Drop)) < .29f;
+        const bool Glance =
+            DropAge >= .18f + Lag * 4.f && DropAge < 3.7f + Lag * 5.f && Unit(Key + 439u * unsigned(Drop)) < .29f;
 
         // At a trio the speaker looks to the next person. Both listeners
         // turn to the speaker. One checks the room before the group resumes.
@@ -73,7 +84,8 @@ namespace BoothSocial
         {
             if (Glance || Active || (Phase > .27f + Lag && Phase < .61f + Lag))
                 Angle = A.Outside;
-            if (Active) Clip = 32;
+            if (Active)
+                Clip = 32;
         }
         else if (!Pause)
         {
@@ -98,7 +110,8 @@ namespace BoothSocial
             const float Age = Seconds - Since;
             if (Age < .76f && Beat >= D[8] && Beat - D[8] < 1.5f)
             {
-                if (Playing) return false;
+                if (Playing)
+                    return false;
                 D[8] = Beat - Age * 2.f;
                 return true;
             }
@@ -108,7 +121,8 @@ namespace BoothSocial
             D[8] = -100.f;
             return true;
         }
-        if (D[7] == float(Target.Clip) && D[14] == Target.Gaze) return false;
+        if (D[7] == float(Target.Clip) && D[14] == Target.Gaze)
+            return false;
         D[7] = float(Target.Clip);
         D[14] = Target.Gaze;
         D[8] = Beat;

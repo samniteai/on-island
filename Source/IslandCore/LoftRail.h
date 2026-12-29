@@ -13,12 +13,13 @@ namespace LoftRail
         TWeakObjectPtr<UStaticMeshComponent> Part;
         int32 DancerIndex;
         bool bLeft;
-        bool bPlanted=true;
+        bool bPlanted = true;
         FVector Edge, Pivot;
         int32 Pad;
         FTransform Shadow[2];
-        float Shade=1.f;
+        float Shade = 1.f;
     };
+
     struct FRow
     {
         UMaterialInterface* Dancer = nullptr;
@@ -31,9 +32,10 @@ namespace LoftRail
         TArray<TWeakObjectPtr<UMaterialInstanceDynamic>> Poses;
         TArray<FGrip> Grips;
         TWeakObjectPtr<UInstancedStaticMeshComponent> Pads;
-        float Drive=.65f;
+        float Drive = .65f;
         void Open(AActor* Owner);
-        UMaterialInterface* Bind(AActor* Owner, int32 Seat, UMaterialInterface* Outfit, const FTransform& X, float Shade);
+        UMaterialInterface* Bind(AActor* Owner, int32 Seat, UMaterialInterface* Outfit, const FTransform& X,
+                                 float Shade);
         void Make(AActor* Owner);
         void Move(float Beat, float Intensity, float Dt);
     };

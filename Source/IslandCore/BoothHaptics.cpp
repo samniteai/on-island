@@ -12,8 +12,8 @@
 
 namespace BoothPadLive
 {
-    static TAutoConsoleVariable<int32> Enabled(TEXT("Booth.Haptics"), 1,
-        TEXT("DualSense controller feedback when available. Set to 0 to disable."));
+    static TAutoConsoleVariable<int32> Enabled(
+        TEXT("Booth.Haptics"), 1, TEXT("DualSense controller feedback when available. Set to 0 to disable."));
     static FBoothPadPulse Clock;
     static double NextProbe = 0.;
     static bool bActive = false;
@@ -24,8 +24,8 @@ void FBoothHaptics::Tick(const FSongMoment& Moment, bool bAudible)
 {
     namespace Live = BoothPadLive;
     static const bool bDisabled = FParse::Param(FCommandLine::Get(), TEXT("NoBoothHaptics"));
-    if (bDisabled || Live::Enabled.GetValueOnGameThread() <= 0 || !bAudible ||
-        !Moment.bPlaying || !FApp::HasFocus())
+    if (bDisabled || Live::Enabled.GetValueOnGameThread() <= 0 || !bAudible || !Moment.bPlaying ||
+        !FApp::HasFocus())
     {
         Stop();
         return;
@@ -37,15 +37,17 @@ void FBoothHaptics::Tick(const FSongMoment& Moment, bool bAudible)
     if (State != Live::Previous)
     {
         Live::Previous = State;
-        static const TCHAR* const Names[] = {
-            TEXT("off"), TEXT("no DualSense"), TEXT("controller has no compatible actuator"),
-            TEXT("starting controller engine"), TEXT("controller engine ready"), TEXT("controller unavailable, retrying") };
+        static const TCHAR* const Names[] = {TEXT("off"),
+                                             TEXT("no DualSense"),
+                                             TEXT("controller has no compatible actuator"),
+                                             TEXT("starting controller engine"),
+                                             TEXT("controller engine ready"),
+                                             TEXT("controller unavailable, retrying")};
         UE_LOG(LogBooth, Display, TEXT("Booth haptics: %s"), Names[static_cast<unsigned>(State)]);
     }
     // Heartbeat supports hot plugging with no notification observer lifetime
     // or per-frame Objective-C calls. No queued playback during startup.
-    if (Now >= Live::NextProbe ||
-        (Cue != BoothPadDevice::ECue::None && State == BoothPadDevice::EStatus::Ready))
+    if (Now >= Live::NextProbe || (Cue != BoothPadDevice::ECue::None && State == BoothPadDevice::EStatus::Ready))
     {
         Live::NextProbe = Now + 1.;
         BoothPadDevice::Submit(Cue);
@@ -54,7 +56,8 @@ void FBoothHaptics::Tick(const FSongMoment& Moment, bool bAudible)
 
 void FBoothHaptics::Stop()
 {
-    if (!BoothPadLive::bActive) return;
+    if (!BoothPadLive::bActive)
+        return;
     BoothPadLive::bActive = false;
     BoothPadLive::Clock = {};
     BoothPadLive::NextProbe = 0.;
@@ -62,6 +65,11 @@ void FBoothHaptics::Stop()
     BoothPadDevice::Stop();
 }
 #else
-void FBoothHaptics::Tick(const FSongMoment&, bool) {}
-void FBoothHaptics::Stop() {}
+void FBoothHaptics::Tick(const FSongMoment&, bool)
+{
+}
+
+void FBoothHaptics::Stop()
+{
+}
 #endif

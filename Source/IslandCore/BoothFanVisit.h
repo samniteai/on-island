@@ -13,10 +13,12 @@ namespace BoothFan
         {
             if (Start < 0.)
             {
-                if (bWaiting) return false;
+                if (bWaiting)
+                    return false;
                 Start = Now;
             }
-            if (Now - Start > Age) Age = Now - Start;
+            if (Now - Start > Age)
+                Age = Now - Start;
             return true;
         }
 

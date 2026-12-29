@@ -16,7 +16,6 @@ DEFINE_LOG_CATEGORY(LogBooth);
 #include "Mac/CocoaThread.h"
 #include <atomic>
 
-
 #if !UE_BUILD_SHIPPING
 #include "DynamicResolutionState.h"
 #include "DynamicRHI.h"
@@ -27,7 +26,8 @@ DEFINE_LOG_CATEGORY(LogBooth);
 
 namespace BoothMacGraphics
 {
-    static std::atomic<bool> Occluded {false};
+    static std::atomic<bool> Occluded{false};
+
     static void Set(const TCHAR* Key, float Value)
     {
         if (IConsoleVariable* Var = IConsoleManager::Get().FindConsoleVariable(Key))
@@ -58,10 +58,12 @@ namespace BoothMacGraphics
 
         void Frame(double Now)
         {
-            if (!Last) Start = Last = Now;
+            if (!Last)
+                Start = Last = Now;
             const float Ms = float((Now - Last) * 1000.);
             Last = Now;
-            if (Ms <= 0) return;
+            if (Ms <= 0)
+                return;
             Hitches += Ms > 33.34f;
             Frames.Add(Ms);
             Game.Add(FPlatformTime::ToMilliseconds(GGameThreadTime));
@@ -71,18 +73,23 @@ namespace BoothMacGraphics
             // timings when no GPU frame has completed since the last game frame.
             uint64 Cycles = 0;
             using EResult = FRHIGPUFrameTimeHistory::EResult;
-            for (auto R = GPUTimings.PopFrameCycles(Cycles); R != EResult::Empty; R = GPUTimings.PopFrameCycles(Cycles))
+            for (auto R = GPUTimings.PopFrameCycles(Cycles); R != EResult::Empty;
+                 R = GPUTimings.PopFrameCycles(Cycles))
             {
                 Disjoint += R == EResult::Disjoint;
-                if (Cycles) GPU.Add(FPlatformTime::ToMilliseconds64(Cycles));
+                if (Cycles)
+                    GPU.Add(FPlatformTime::ToMilliseconds64(Cycles));
             }
-            if (Now - Start < 5. && Frames.Num() < 4096) return;
+            if (Now - Start < 5. && Frames.Num() < 4096)
+                return;
 
-            auto Summary = [](TArray<float>& Data)
-            {
-                if (Data.IsEmpty()) return FString(TEXT("n/a"));
+            auto Summary = [](TArray<float>& Data) {
+                if (Data.IsEmpty())
+                    return FString(TEXT("n/a"));
                 Data.Sort();
-                auto P = [&Data](int Percent) { return Data[(Data.Num()*Percent-1)/100]; };
+                auto P = [&Data](int Percent) {
+                    return Data[(Data.Num() * Percent - 1) / 100];
+                };
                 return FString::Printf(TEXT("%.2f/%.2f/%.2f"), P(50), P(95), P(99));
             };
             const FPlatformMemoryStats Mem = FPlatformMemory::GetStats();
@@ -90,13 +97,22 @@ namespace BoothMacGraphics
             RHIGetTextureMemoryStats(Tex);
             FDynamicResolutionStateInfos Dyn;
             GEngine->GetDynamicResolutionCurrentStateInfos(Dyn);
-            const float Resolution = Dyn.Status == EDynamicResolutionStatus::Enabled ?
-                Dyn.ResolutionFractionApproximations[GDynamicPrimaryResolutionFraction] * 100.f : -1.f;
-            UE_LOG(LogBooth, Display, TEXT("MAC FRAMES n=%d fps=%.1f ms(p50/p95/p99) frame=%s game=%s render=%s gpu=%s gpuSamples=%d over33=%d primary=%.1f footprintMiB=%d streamingMiB=%d nonstreamingMiB=%d poolMiB=%d gpuDisjoint=%d"),
-                Frames.Num(), Frames.Num() / (Now-Start), *Summary(Frames), *Summary(Game), *Summary(Render),
+            const float Resolution =
+                Dyn.Status == EDynamicResolutionStatus::Enabled
+                    ? Dyn.ResolutionFractionApproximations[GDynamicPrimaryResolutionFraction] * 100.f
+                    : -1.f;
+            UE_LOG(
+                LogBooth, Display,
+                TEXT(
+                    "MAC FRAMES n=%d fps=%.1f ms(p50/p95/p99) frame=%s game=%s render=%s gpu=%s gpuSamples=%d over33=%d primary=%.1f footprintMiB=%d streamingMiB=%d nonstreamingMiB=%d poolMiB=%d gpuDisjoint=%d"),
+                Frames.Num(), Frames.Num() / (Now - Start), *Summary(Frames), *Summary(Game), *Summary(Render),
                 *Summary(GPU), GPU.Num(), Hitches, Resolution, int32(Mem.UsedPhysical >> 20),
-                int32(Tex.StreamingMemorySize >> 20), int32(Tex.NonStreamingMemorySize >> 20), int32(Tex.TexturePoolSize >> 20), Disjoint);
-            Frames.Reset(); Game.Reset(); Render.Reset(); GPU.Reset();
+                int32(Tex.StreamingMemorySize >> 20), int32(Tex.NonStreamingMemorySize >> 20),
+                int32(Tex.TexturePoolSize >> 20), Disjoint);
+            Frames.Reset();
+            Game.Reset();
+            Render.Reset();
+            GPU.Reset();
             Hitches = Disjoint = 0;
             Start = Now;
         }
@@ -111,6 +127,7 @@ public:
     {
         FCoreDelegates::OnFEngineLoopInitComplete.AddRaw(this, &FIslandCoreGameModule::Ready);
     }
+
     virtual void ShutdownModule() override
     {
         FCoreDelegates::OnFEngineLoopInitComplete.RemoveAll(this);
@@ -133,7 +150,8 @@ private:
 
     void Ready()
     {
-        if (!FApp::IsGame() || IsRunningDedicatedServer() || !GEngine || !GDynamicRHI) return;
+        if (!FApp::IsGame() || IsRunningDedicatedServer() || !GEngine || !GDynamicRHI)
+            return;
         GiB = int32(FPlatformMemory::GetConstants().TotalPhysicalGB);
         OriginalCap = GEngine->GetMaxFPS();
         OriginalPool = int32(BoothMacGraphics::Read(TEXT("r.Streaming.PoolSize")));
@@ -153,16 +171,20 @@ private:
 
     void EndFrame()
     {
-        if (!GEngine) return;
+        if (!GEngine)
+            return;
         const double Now = FPlatformTime::Seconds();
-        if (Now >= NextCheck) Check(Now);
+        if (Now >= NextCheck)
+            Check(Now);
         // No render thread sync. Only an actual occlusion counts. A visible
         // booth on another display keeps its full cadence when focus moves.
-        const float Limit = BoothMacGraphics::Presentation(OriginalCap, ExplicitCap, Heat.Level,
-            BoothMacGraphics::Occluded.load(), BoothMacGraphics::LowPower);
-        if (!FMath::IsNearlyEqual(GEngine->GetMaxFPS(), Limit)) GEngine->SetMaxFPS(Limit);
+        const float Limit = BoothMacGraphics::Presentation(
+            OriginalCap, ExplicitCap, Heat.Level, BoothMacGraphics::Occluded.load(), BoothMacGraphics::LowPower);
+        if (!FMath::IsNearlyEqual(GEngine->GetMaxFPS(), Limit))
+            GEngine->SetMaxFPS(Limit);
 #if !UE_BUILD_SHIPPING
-        if (bTrace) Metrics.Frame(Now);
+        if (bTrace)
+            Metrics.Frame(Now);
 #endif
     }
 
@@ -170,12 +192,15 @@ private:
     {
         using namespace BoothMacGraphics;
         NextCheck = Now + 1.;
-        if (!bOffscreen) dispatch_async(dispatch_get_main_queue(), ^{
-            Occluded.store(NSApp && !(NSApp.occlusionState & NSApplicationOcclusionStateVisible));
-        });
-        if (!GEngine->GameViewport || !GEngine->GameViewport->Viewport) return;
+        if (!bOffscreen)
+            dispatch_async(dispatch_get_main_queue(), ^{
+              Occluded.store(NSApp && !(NSApp.occlusionState & NSApplicationOcclusionStateVisible));
+            });
+        if (!GEngine->GameViewport || !GEngine->GameViewport->Viewport)
+            return;
         const FIntPoint Size = GEngine->GameViewport->Viewport->GetSizeXY();
-        if (Size.X <= 0 || Size.Y <= 0) return;
+        if (Size.X <= 0 || Size.Y <= 0)
+            return;
         // Avoid reallocating scene buffers for every pixel of a resize drag.
         const bool Resize = Size != Active && (!Active.X || Size == Pending);
         Pending = Size;
@@ -189,8 +214,10 @@ private:
         using EPressure = FGenericPlatformMemoryStats::EMemoryPressureStatus;
         const auto Signal = FPlatformMemory::MemoryPressureStatus;
         Pressure.Update(Now, Signal == EPressure::Critical ? 2 : Signal == EPressure::Warning ? 1 : 0, 60.);
-        if (!Resize && Heat.Level == PreviousHeat && Pressure.Level == PreviousPressure) return;
-        if (Resize) Active = Size;
+        if (!Resize && Heat.Level == PreviousHeat && Pressure.Level == PreviousPressure)
+            return;
+        if (Resize)
+            Active = Size;
         FProfile Plan = Profile(GiB, Active.X, Active.Y);
         AdjustCaches(Plan, OriginalPool, OriginalTargets, Pressure.Level);
 #if !UE_BUILD_SHIPPING
@@ -213,11 +240,16 @@ private:
             }
             GEngine->SetMaxFPS(Presentation(OriginalCap, ExplicitCap, Heat.Level, Occluded.load(), LowPower));
         }
-        UE_LOG(LogBooth, Display, TEXT("MAC GRAPHICS memoryGiB=%d viewport=%dx%d primary=%.1f..%.1f poolMiB=%d targetCacheMiB=%d maxFPS=%.1f thermal=%d pressure=%d"),
-            GiB, Active.X, Active.Y, Read(TEXT("r.DynamicRes.MinScreenPercentage")), Read(TEXT("r.DynamicRes.MaxScreenPercentage")),
-            int32(Read(TEXT("r.Streaming.PoolSize"))), int32(Read(TEXT("r.RenderTargetPoolMin"))), Read(TEXT("t.MaxFPS")), Thermal, Pressure.Level);
+        UE_LOG(
+            LogBooth, Display,
+            TEXT(
+                "MAC GRAPHICS memoryGiB=%d viewport=%dx%d primary=%.1f..%.1f poolMiB=%d targetCacheMiB=%d maxFPS=%.1f thermal=%d pressure=%d"),
+            GiB, Active.X, Active.Y, Read(TEXT("r.DynamicRes.MinScreenPercentage")),
+            Read(TEXT("r.DynamicRes.MaxScreenPercentage")), int32(Read(TEXT("r.Streaming.PoolSize"))),
+            int32(Read(TEXT("r.RenderTargetPoolMin"))), Read(TEXT("t.MaxFPS")), Thermal, Pressure.Level);
     }
 };
+
 IMPLEMENT_PRIMARY_GAME_MODULE(FIslandCoreGameModule, IslandCore, "IslandCore");
 #else
 IMPLEMENT_PRIMARY_GAME_MODULE(FDefaultGameModuleImpl, IslandCore, "IslandCore");
