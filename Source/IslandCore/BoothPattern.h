@@ -1663,13 +1663,14 @@ namespace BoothPattern
         return Out;
     }
 
+    // Optional intermediate values for visualizing the analysis outside the game.
     struct FPeek
     {
         FLine Kick, Bass, Snare, Pluck, Tone;
         std::vector<int> Kicks;
         std::vector<uint8_t> Train;
         FNetIn In;
-    }; // what the pictures in tools/pattern show. The game never asks for it
+    };
 
     inline FPattern Find(FEar& S, const std::vector<uint8_t>& Number, const BoothArc::FArc& Arc,
                          FPeek* Peek = nullptr)

@@ -67,9 +67,8 @@ struct FSongMoment
     UPROPERTY(BlueprintReadOnly, Category = "Song")
     bool bKick = false; // a kick drum is playing right now
     UPROPERTY(BlueprintReadOnly, Category = "Song")
-    bool bBass = false;
-    FSongPattern Play; // a bassline is playing right now. Play: what repeats right now, note by note: kick,
-                       // bassline, plucks, snares, the hammering before a drop (BoothPulse.h)
+    bool bBass = false; // a bassline is playing right now
+    FSongPattern Play; // repeating kick, bass, pluck, snare and roll patterns at this beat (BoothPulse.h)
 };
 
 struct FSongPhrase

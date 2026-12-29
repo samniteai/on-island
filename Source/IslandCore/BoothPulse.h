@@ -1,8 +1,6 @@
-// What repeats in a song, as every light show reads it: the notes of the kick, the bassline, the plucks and the
-// snares, and the hammering before a drop. BoothPattern.h finds them when a song loads, FBoothSong::At fills them
-// in for one moment. Plain C++ without engine objects, so the benches in tools/lights run this very file.
-// Everything counts in beats of the song you hear and is worked out from the moment alone: a skip or a photograph
-// is always right at once.
+// BoothPattern finds repeating notes when a track loads. FBoothSong::At samples
+// those patterns at the current beat so the lighting follows jumps and seeks.
+
 #pragma once
 #ifndef BOOTH_BENCH
 #include "CoreMinimal.h"

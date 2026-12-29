@@ -1,5 +1,5 @@
-// The arc of a song: is there a kick, is there a bassline, where are the breaks, the build-ups and the drops. Plain
-// C++ without Unreal, so tools/arc can test the very same code.
+// Estimate kick and bass activity, then group beats into breaks, builds and drops.
+// The game and the standalone lighting example share this C++ implementation.
 
 #pragma once
 #include <algorithm>

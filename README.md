@@ -1,14 +1,14 @@
 # On Island
 
-[Run the lighting example](examples/README.md) · [Noncommercial license](LICENSE.md)
+[Lighting example](examples/README.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Noncommercial license](LICENSE.md)
 
-A first-person DJ simulator with seven rooms. Load a track, step behind the decks and watch the room respond to your mix.
+On Island is a first-person DJ simulator with seven rooms. Load a track, step behind the decks and watch the lights and crowd respond to your mix. The game analyzes music you supply. It doesn’t generate music.
 
-This repository contains the game’s C++ and Objective-C++ systems, including both sets of trained inference weights. The analysis reads the music you supply. It estimates musical events and drives lights and crowd behavior. It doesn’t generate music.
+This **source snapshot of the Mac beta** includes the C++ and Objective-C++ game systems and both sets of trained inference weights. You can run the lighting example on macOS or Linux and test the music importer on macOS. The playable game requires additional content outside this repository.
 
 ## Try the lights in a terminal
 
-You can run this part without Unreal, a music library or a lighting desk. With a C++17 compiler, run these commands from the repository root.
+With a C++17 compiler, run these commands from the repository root. You won’t need Unreal Engine, a music library or a lighting desk.
 
 ```sh
 mkdir -p build
@@ -16,7 +16,7 @@ c++ -std=c++17 -O2 -I Source/IslandCore examples/cues.cpp -o build/cues
 ./build/cues
 ```
 
-The example sends a synthetic signal through the game’s analysis code. Each column represents a virtual lamp. Watch the low hits move from the center to the outside while the snare moves across the bank.
+The example feeds a synthetic beat through the game’s analyzer. Each group of eight symbols shows the same eight virtual lamps. Watch the bass alternate between the center and the edges as the snare travels to the right.
 
 ```text
 seconds   bass       snare
@@ -26,24 +26,41 @@ seconds   bass       snare
 5.790     #......#   ........
 ```
 
-[Read the example](examples/README.md) to change the fade or trace one event from samples to light levels.
+The [example guide](examples/README.md) explains the brightness scale, shows all eight rows and walks through changing the fade.
 
-## Explore the game
+## Run the checks
+
+With Python 3 and a C++17 compiler, run the following from the repository root. On macOS, install the Xcode Command Line Tools for the importer tests.
+
+```sh
+python3 -IBu tests/check.py
+```
+
+The checks compare all eight rows with the example and test playback speed, reduced flashing and snare movement. On macOS they also exercise the importer with temporary folders, silent audio and synthetic metadata. To run just the Mac importer tests, use `python3 -IBu tests/run.py`.
+
+## Follow a track through the game
 
 | Start here | What it does |
 | --- | --- |
-| [Song structure](Source/IslandCore/BoothArc.h) | Estimates kick and bass activity over the beat grid and groups beats into sections. |
-| [Pattern recognition](Source/IslandCore/BoothPattern.h) | Finds repeating phrases and attacks in a mixed track. Both analysis headers carry their weights inline. |
-| [Lighting](Source/IslandCore/BoothAccents.h) | Turns detected attacks into levels for eight virtual lamps. [The show controller](Source/IslandCore/BoothFx.cpp) applies cues to the scene. |
-| [Decks](Source/IslandCore/BoothDeck.cpp) | Connects playback, effects, mixing and monitoring. |
-| [Crowd](Source/IslandCore/BoothCrowd.cpp) | Coordinates movement, reactions, sight lines and sound. |
 | [Library](Source/IslandCore/IslandLibrary.mm) | Reads local music folders and rekordbox exports on macOS. |
+| [Song](Source/IslandCore/BoothSong.cpp) | Runs the two analysis stages in `FindArc` and `FindPattern`, then reads lighting cues at playback time in `AddAccents`. |
+| [Structure](Source/IslandCore/BoothArc.h) | Estimates kick and bass activity over the beat grid and groups beats into sections. |
+| [Patterns](Source/IslandCore/BoothPattern.h) | Finds repeating phrases and individual attacks in a mixed track. Both analysis headers carry their weights inline. |
+| [Decks](Source/IslandCore/BoothDeck.cpp) | Connects playback, effects, mixing and monitoring. |
+| [Lighting](Source/IslandCore/BoothAccents.h) | Turns detected attacks into levels for eight virtual lamps. [The show controller](Source/IslandCore/BoothFx.cpp) applies cues to the scene. |
+| [Crowd](Source/IslandCore/BoothCrowd.cpp) | Coordinates movement, reactions, sight lines and sound. |
 
-## What runs here
+## How the Mac importer uses files
 
-The example is self-contained. To test the Mac importer with temporary folders, silent audio and synthetic metadata, install the Xcode command line tools and Python 3, then run `python3 -IBu tests/run.py`.
+The [music menu](Source/IslandCore/BoothMusic.inl) checks known rekordbox locations at startup. A saved library choice can trigger a fresh scan. Selecting the included track skips that scan and leaves the previous index on disk.
 
-The remaining files are a source snapshot adapted from the Mac beta, not a complete playable project. The gameplay module targets Unreal Engine 5.9 and references its renderer internals. To integrate it you’ll need a compatible engine installation, the dependencies in [IslandCore.Build.cs](Source/IslandCore/IslandCore.Build.cs) and your own content. Room and guest identifiers have been changed. The sampled snare slot is silent, animation probes and hand positions use stand-ins, and the development exporter is disabled.
+**Find XML** looks for exports directly in Music, Downloads, Desktop, Documents and known rekordbox folders. You can also select an export or USB drive yourself. macOS may ask for access. The [importer](Source/IslandCore/IslandLibrary.mm) writes a local index that can contain file paths, track metadata, playlists and cue points. Keep that index and your exports out of bug reports.
+
+## Integrating the gameplay module
+
+The module targets Unreal Engine 5.9 and uses its renderer internals. Integration requires a compatible engine installation, the dependencies in [IslandCore.Build.cs](Source/IslandCore/IslandCore.Build.cs) and your own content.
+
+The snapshot uses different room and guest identifiers, a silent snare sample and stand-ins for animation probes and hand positions. The development exporter is disabled.
 
 No engine code, maps, meshes, animations, recordings, stems, training examples, installer or signing material is included. Virtual lighting output has not been verified on a physical rig.
 

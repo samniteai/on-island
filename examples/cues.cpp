@@ -1,4 +1,4 @@
-// A silent test signal goes in. A snapshot of eight virtual lights comes out.
+// A synthetic beat drives eight virtual lights. No audio plays.
 #include <cmath>
 #include <cstdint>
 #include <iomanip>
