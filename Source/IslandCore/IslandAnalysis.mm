@@ -308,7 +308,8 @@ NSArray<NSDictionary*>* IslandScanAnalysis(NSString* analysisRoot, NSString* mus
                             [directories addObject:path.stringByDeletingLastPathComponent];
                     }
                 }
-            } else if (allowed && !volumePath && !external && !contents) {
+            } else if (!volumePath && !external && !contents &&
+                       (allowed || [IslandRelocationKey(path) hasPrefix:IslandRelocationKey(homePrefix)])) {
                 NSString* name = Key(path.lastPathComponent);
                 if (!pending[name])
                     pending[name] = [NSMutableArray array];

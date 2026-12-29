@@ -594,8 +594,10 @@ IslandLibrary::Result IslandLibrary::Scan(const std::string& directory, const st
                 // The analysis reader resolves an offline entry only when a
                 // unique candidate also fits its grid length. Keep the original
                 // XML's playlist membership, tags and cue points in that case.
-                if (AllowedPath(origin, home) && ![origin isEqual:actual] && !Present(origin))
-                    moved[origin] = moved[origin] ? @"" : actual;
+                NSString* key = IslandRelocationKey(origin);
+                if (AllowedPath(key, IslandRelocationKey(home)) &&
+                    ![key isEqual:IslandRelocationKey(actual)] && !Present(origin))
+                    moved[key] = moved[key] ? @"" : actual;
             }
             rows = exportData ? [exportData[@"tracks"] arrayByAddingObjectsFromArray:analyzed] : analyzed;
         } else {
@@ -622,8 +624,8 @@ IslandLibrary::Result IslandLibrary::Scan(const std::string& directory, const st
                 NSDictionary* row = rb ? item : nil;
                 NSString* file = rb ? Canonical(row[@"file"]) : item;
                 NSString* original = row[@"id"];
-                if (original && [moved[file] length]) {
-                    NSString* candidate = moved[file];
+                NSString* candidate = original && moved.count ? moved[IslandRelocationKey(file)] : nil;
+                if (candidate.length) {
                     const double exported = [row[@"seconds"] doubleValue];
                     const double actual = [byPath[candidate][@"seconds"] doubleValue];
                     if (exported <= 0 || std::abs(actual - exported) <= std::fmax(2., exported * .015))

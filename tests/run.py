@@ -251,3 +251,19 @@ with tempfile.TemporaryDirectory(prefix="island-fresh-") as temporary:
     assert resumed["decoded"] == active["decoded"]
     assert inside.read_bytes() == original_audio
     print("PASS included track clears session access and a new scan restores it without changing the audio")
+
+    # On macOS an existing temporary home may shorten to /var while a missing
+    # track still has /private/var in both its export and its analysis record.
+    home = work / "Moved track visitor"
+    data = home / "Library/Pioneer/rekordbox/share/PIONEER/USBANLZ"
+    old = home / "Archived/Moved.wav"
+    moved = silent(home / "Music/Set/Moved.wav")
+    analysis(data, old)
+    export(home / "Music/rekordbox.xml", [uri(old)])
+    result = visit()
+    assert titles(result) == ["Export 1"], result
+    assert Path(result["decoded"][0]["localFile"]).samefile(moved)
+    assert result["decoded"][0]["beats"][0] == [1, 0]
+    silent(home / "Music/Other/Moved.wav")
+    assert not visit()["updated"]
+    print("PASS moved track keeps its XML title and analysis grid only when the match is unique")
