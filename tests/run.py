@@ -232,7 +232,8 @@ with tempfile.TemporaryDirectory(prefix="island-fresh-") as temporary:
     index.parent.mkdir(parents=True)
     index.write_text(json.dumps({"source": "serato", "serato": str(home / "Old Library")}))
     silent(home / "Old Library/Outside.wav")
-    silent(home / "Music/Set/Inside.wav")
+    inside = silent(home / "Music/Set/Inside.wav")
+    original_audio = inside.read_bytes()
     old = visit("--retired", flags=(False, False, False))
     assert not old["updated"] and old["invalidated"] and not old["decoded"]
     assert titles(visit("--general")) == ["Inside"]
@@ -240,3 +241,13 @@ with tempfile.TemporaryDirectory(prefix="island-fresh-") as temporary:
     assert catalog["source"] == "local" and "serato" not in catalog
     assert titles(visit("--general")) == ["Inside"]
     print("PASS retired source cannot open a library, General indexes Music and reloads without the old path")
+
+    # Switching to the included track clears playback access for this session.
+    # Returning to the library requires a new scan, even when the index exists.
+    active, demo, resumed = visit("--general", "--demo", "--general")
+    assert titles(active) == ["Inside"]
+    assert demo["invalidated"] and not demo["updated"] and demo["decoded"] == []
+    assert titles(resumed) == ["Inside"]
+    assert resumed["decoded"] == active["decoded"]
+    assert inside.read_bytes() == original_audio
+    print("PASS included track clears session access and a new scan restores it without changing the audio")

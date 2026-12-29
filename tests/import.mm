@@ -30,9 +30,13 @@ int main(int argc, char** argv) {
             @autoreleasepool {
                 NSDictionary* before = Index(folder);
                 const std::string choice(argv[i]);
-                const auto source = choice == "--general"   ? IslandLibrary::Source::Local
-                                    : choice == "--retired" ? static_cast<IslandLibrary::Source>(1)
-                                                            : IslandLibrary::Source::Rekordbox;
+                auto source = IslandLibrary::Source::Rekordbox;
+                if (choice == "--general")
+                    source = IslandLibrary::Source::Local;
+                else if (choice == "--retired")
+                    source = static_cast<IslandLibrary::Source>(1);
+                else if (choice == "--demo")
+                    source = IslandLibrary::Source::Demo;
                 auto s = IslandLibrary::Scan(dir, home, source == IslandLibrary::Source::Rekordbox ? choice : "",
                                              source);
                 NSDictionary* catalog = Index(folder);
