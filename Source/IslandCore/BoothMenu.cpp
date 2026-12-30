@@ -417,7 +417,7 @@ bool FBoothCrate::Checking()
 
 // The game thread owns the gate. Neither file access nor a privacy dialog
 // blocks Slate. A failed check must release the gate just like a success.
-void FBoothCrate::Refresh(FString Choice)
+void FBoothCrate::Refresh(FString Choice, bool bUseDefaults)
 {
     if (bIslandScanning || bIslandPicking || bLeaving)
         return;
@@ -430,15 +430,15 @@ void FBoothCrate::Refresh(FString Choice)
     const bool bNative = Source != IslandLibrary::Source::Rekordbox || BoothMusic::bManual ||
                          ABoothDeck::ConfiguredMakerRoot().IsEmpty();
     ABoothDeck::UseNativeLibrary(bNative);
-    Async(EAsyncExecution::Thread, [Choice, bNative, bWasNative, Source, bDemo] {
+    Async(EAsyncExecution::Thread, [Choice, bNative, bWasNative, Source, bDemo, bUseDefaults] {
         FString Summary, Token;
         bool bChanged = false, bReplace = !bNative;
 #if PLATFORM_MAC || PLATFORM_WINDOWS
         if (bNative)
         {
-            const auto Scan =
-                IslandLibrary::Scan(TCHAR_TO_UTF8(*ABoothDeck::DataDir()),
-                                    TCHAR_TO_UTF8(*ABoothDeck::LibraryHome()), TCHAR_TO_UTF8(*Choice), Source);
+            const auto Scan = IslandLibrary::Scan(TCHAR_TO_UTF8(*ABoothDeck::DataDir()),
+                                                  TCHAR_TO_UTF8(*ABoothDeck::LibraryHome()), TCHAR_TO_UTF8(*Choice),
+                                                  Source, bUseDefaults);
             Summary = UTF8_TO_TCHAR(Scan.message.c_str());
             bChanged = Scan.updated;
             bReplace = Scan.updated || Scan.invalidated;
@@ -510,7 +510,7 @@ void FBoothCrate::Refresh(FString Choice)
                 if (bEarly)
                 {
                     Status = TEXT("INCLUDED TRACK   /   CHANGE MUSIC TO RETRY");
-                    ABoothHud::Tell(TEXT("No songs connected. On the start screen, select Change Music."));
+                    ABoothHud::Tell(TEXT("No songs connected. Use Change Music on the start screen."));
                 }
                 else if (bReplace || !Get().bReady)
                     Status = TEXT("INCLUDED TRACK");
@@ -1095,6 +1095,9 @@ bool FBoothMenu::HandleKeyDownEvent(FSlateApplication&, const FKeyEvent& E)
 {
     if (!Mine() || E.IsControlDown() || E.IsCommandDown())
         return false;
+#if PLATFORM_MAC
+    BoothMacGraphics::TitleRate.Input(FPlatformTime::Seconds());
+#endif
     if (Going >= 0 || bIslandPicking)
         return true;
     const FKey K = E.GetKey() == EKeys::Gamepad_Special_Right ? EKeys::Escape : E.GetKey();
@@ -1755,6 +1758,9 @@ bool FBoothMenu::HandleMouseWheelOrGestureEvent(FSlateApplication&, const FPoint
             return true;
         if (G && G->GetGestureType() != EGestureEvent::Scroll)
             return false;
+#if PLATFORM_MAC
+        BoothMacGraphics::TitleRate.Input(FPlatformTime::Seconds());
+#endif
         // macOS gives precise horizontal and vertical trackpad motion in points.
         if (G)
         {
@@ -1811,6 +1817,13 @@ void FBoothMenu::DrawStart(float W, float H, float T)
     const UBoothMidi* Midi = P->GetWorld()->GetSubsystem<UBoothMidi>();
     const auto& C = FBoothCrate::Get();
     const ABoothIntro* In = ABoothIntro::Get(P);
+#if PLATFORM_MAC
+    if (In && In->bShowing && !In->bFlying && !Arcade.bArrival && FBoothVenues::Arriving < 0 && Going < 0)
+    {
+        BoothMacGraphics::TitleRate.Drawn = true;
+        BoothMacGraphics::TitleRate.Input(FSlateApplication::Get().GetLastUserInteractionTime());
+    }
+#endif
     if (Arcade.bArrival)
     {
         Arcade.DrawSelection(P->Paper(), FBoothVenues::Here(P), In ? In->Clock : 1.f);

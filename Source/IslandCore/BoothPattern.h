@@ -202,7 +202,8 @@ namespace BoothPattern
         }
     };
 
-    inline FEar Listen(const int16_t* Pcm, int64_t Frames, int Channels, int Rate, const std::vector<double>& Beats)
+    inline FEar Listen(const int16_t* Pcm, int64_t Frames, int Channels, int Rate, const std::vector<double>& Beats,
+                       bool (*Cancelled)() = nullptr)
     {
         FEar R;
         R.Beats = int(Beats.size());
@@ -244,6 +245,8 @@ namespace BoothPattern
         const int16_t* P = Pcm;
         for (int64_t Q = 0; Q < Rows; ++Q)
         {
+            if (Cancelled && (Q & 255) == 0 && Cancelled())
+                return {};
             for (int J = 0; J < Hop; ++J)
             {
                 for (int S = 0; S < 4; ++S)

@@ -1,5 +1,10 @@
 #pragma once
 #include "BoothCrowd.h"
+#include "Algo/BinarySearch.h"
+#include "Camera/PlayerCameraManager.h"
+#include "Components/InstancedStaticMeshComponent.h"
+#include "GameFramework/PlayerController.h"
+#include "Kismet/GameplayStatics.h"
 
 // Append after the authored places so all existing guests retain their casting order.
 // Coordinates use the same centimetres as the level builders. No per-frame placement work.
@@ -10,37 +15,22 @@ namespace BoothDensity
         int16 X, Y, Z, Yaw;
     };
 
-#include "BoothDensityData.inl"
-
-    struct FLoftNudge
+    // Moves one authored mark a few centimetres to make room.
+    struct FNudge
     {
         int16 X, Y;
         int8 DX, DY;
     };
+    using FLoftNudge = FNudge;
+#include "BoothDensityData.inl"
 
 #include "LoftFloor.inl"
-
-    // Both short end steps sit 12 cm lower to follow the change in wall height.
-    static constexpr FPlace LoftEdge[] = {{138, -153, -34, 180}, {136, -103, -22, 180}, {138, -50, -22, 180},
-                                          {135, 2, -22, 180},    {137, 50, -22, 180},   {136, 103, -22, 180},
-                                          {139, 153, -34, 180}};
-
-    inline int32 LoftRail(const FVector& At)
-    {
-        for (int32 I = 0; I < UE_ARRAY_COUNT(LoftEdge); ++I)
-        {
-            const FPlace& Q = LoftEdge[I];
-            if (At.X == Q.X && At.Y == Q.Y && At.Z == Q.Z)
-                return I;
-        }
-        return INDEX_NONE;
-    }
 
     inline void PackLoftFloor(TArray<FCrowdSpot>& Spots)
     {
         // Match only anonymous floor marks. The six guard posts, two bar
         // conversations and guests on the raised DJ stage stay where they were.
-        Spots.Reserve(Spots.Num() + UE_ARRAY_COUNT(LoftDancers) + UE_ARRAY_COUNT(LoftEdge));
+        Spots.Reserve(Spots.Num() + UE_ARRAY_COUNT(LoftDancers));
         for (FCrowdSpot& Q : Spots)
         {
             if (Q.bGuest || !Q.Who.IsNone() || Q.At.Z != -62)
@@ -53,19 +43,6 @@ namespace BoothDensity
                 Q.At.Y += N.DY;
                 break;
             }
-        }
-
-        constexpr bool Women[] = {true, false, true, true, false, true, false};
-        static_assert(UE_ARRAY_COUNT(Women) == UE_ARRAY_COUNT(LoftEdge));
-        for (int32 I = 0; I < UE_ARRAY_COUNT(LoftEdge); ++I)
-        {
-            const FPlace& P = LoftEdge[I];
-            FCrowdSpot& Q = Spots.AddDefaulted_GetRef();
-            Q.At = FVector(P.X, P.Y, P.Z);
-            Q.Yaw = P.Yaw;
-            Q.Women = Women[I] ? 1.f : 0.f;
-            Q.Detail = 0;
-            Q.bStays = true;
         }
 
         // Retain the room's three distance bands and music response. All
@@ -183,6 +160,83 @@ namespace BoothDensity
             }
         }
     }
+    constexpr int32 Behind = 3;
+    template <int32 N> bool IsBehind(const int16 (&List)[N], int32 I)
+    {
+        return Algo::BinarySearch(MakeArrayView(List), int16(I)) != INDEX_NONE;
+    }
+    class FBehind
+    {
+        TArray<TWeakObjectPtr<UInstancedStaticMeshComponent>> Parts;
+        bool bShown = true;
+
+    public:
+        template <class FParts> void Start(const FParts& Have)
+        {
+            Parts.Reset();
+            bShown = true;
+            for (const auto& Part : Have)
+                Parts.Add(Part.Value);
+        }
+        void Watch(const APlayerCameraManager* Eye)
+        {
+            if (!Parts.Num() || !Eye || !Eye->PCOwner)
+                return;
+            const APawn* You = Eye->PCOwner->GetPawn();
+            const FVector Cam = Eye->GetCameraLocation();
+            const bool bShow = !You || Eye->PCOwner->GetViewTarget() != You || Cam.X < -490 || Cam.X > 112 ||
+                               FMath::Abs(Cam.Y) > 346 || Cam.Z < 150 || Cam.Z > 205;
+            if (bShow == bShown)
+                return;
+            bShown = bShow;
+            for (const auto& Part : Parts)
+                if (Part.IsValid())
+                    Part->SetVisibility(bShow);
+        }
+    };
+    inline FBehind OrreryBehind;
+    inline void Lighten(UInstancedStaticMeshComponent* C, const UStaticMesh* Mesh)
+    {
+        if (Mesh->GetName().EndsWith(TEXT("_L2")) && UGameplayStatics::GetCurrentLevelName(C) == TEXT("Orrery"))
+            C->bWorldPositionOffsetWritesVelocity = false;
+    }
+    inline void PackOrrery(TArray<FCrowdSpot>& Spots)
+    {
+        Spots.Reserve(Spots.Num() + UE_ARRAY_COUNT(OrreryDancers));
+        for (FCrowdSpot& Q : Spots)
+        {
+            if (Q.bGuest || !Q.Who.IsNone() || Q.At.Z != -120)
+                continue;
+            for (int32 I = 0; I < UE_ARRAY_COUNT(OrreryNudges); ++I)
+            {
+                const FNudge& N = OrreryNudges[I];
+                if (FMath::Abs(Q.At.X - N.X) > .8 || FMath::Abs(Q.At.Y - N.Y) > .8)
+                    continue;
+                Q.At.X += N.DX;
+                Q.At.Y += N.DY;
+                if (Q.Detail == 2 && IsBehind(OrreryNudgesBehind, I))
+                    Q.Detail = Behind;
+                break;
+            }
+        }
+        for (int32 I = 0; I < UE_ARRAY_COUNT(OrreryDancers); ++I)
+        {
+            const FPlace& P = OrreryDancers[I];
+            const FVector At(P.X, P.Y, P.Z);
+            if (Spots.ContainsByPredicate([&](const FCrowdSpot& Q) {
+                    return FMath::Abs(Q.At.Z - At.Z) < 100 && FVector::DistSquared2D(At, Q.At) < 42. * 42.;
+                }))
+                continue;
+            const float D = FVector::Dist2D(At, FVector(-62, 0, 0));
+            FCrowdSpot& Q = Spots.AddDefaulted_GetRef();
+            Q.At = At;
+            Q.Yaw = P.Yaw;
+            Q.Detail = D < 340 ? 0 : D < 715 ? 1 : IsBehind(OrreryDancersBehind, I) ? Behind : 2;
+            Q.Women = .42f;
+            Q.Eager = FMath::Clamp(1.1f - D / 1350.f, .04f, 1.f);
+            Q.bStays = true;
+        }
+    }
 
     inline void Fill(const FString& Venue, TArray<FCrowdSpot>& Spots, ABoothCrowd* Crowd = nullptr)
     {
@@ -219,5 +273,7 @@ namespace BoothDensity
             // The side decks and the rear floor can use lighter versions of the same meshes.
             S.Detail = D < 340 ? 0 : D < 715 ? 1 : 2;
         }
+        if (bBooth)
+            PackOrrery(Spots);
     }
 }

@@ -165,7 +165,10 @@ private:
         bBaseline = FParse::Param(FCommandLine::Get(), TEXT("BoothDefaultGraphics"));
         bTrace = FParse::Param(FCommandLine::Get(), TEXT("BoothGraphicsTrace"));
 #endif
-        Check(FPlatformTime::Seconds());
+        BoothMacGraphics::LowPower = BoothMacGraphics::DefaultLowPower(GiB, ExplicitCap);
+        const double Now = FPlatformTime::Seconds();
+        BoothMacGraphics::TitleRate.Input(Now);
+        Check(Now);
         FCoreDelegates::OnEndFrame.AddRaw(this, &FIslandCoreGameModule::EndFrame);
     }
 
@@ -178,8 +181,10 @@ private:
             Check(Now);
         // No render thread sync. Only an actual occlusion counts. A visible
         // booth on another display keeps its full cadence when focus moves.
-        const float Limit = BoothMacGraphics::Presentation(
-            OriginalCap, ExplicitCap, Heat.Level, BoothMacGraphics::Occluded.load(), BoothMacGraphics::LowPower);
+        const float Limit =
+            BoothMacGraphics::Presentation(OriginalCap, ExplicitCap, Heat.Level, BoothMacGraphics::Occluded.load(),
+                                           BoothMacGraphics::LowPower || BoothMacGraphics::TitleRate.Idle(Now));
+        BoothMacGraphics::TitleRate.Drawn = false;
         if (!FMath::IsNearlyEqual(GEngine->GetMaxFPS(), Limit))
             GEngine->SetMaxFPS(Limit);
 #if !UE_BUILD_SHIPPING
@@ -238,7 +243,8 @@ private:
                 Set(TEXT("r.Streaming.PoolSize"), Plan.PoolMB);
                 Set(TEXT("r.RenderTargetPoolMin"), Plan.TargetsMB);
             }
-            GEngine->SetMaxFPS(Presentation(OriginalCap, ExplicitCap, Heat.Level, Occluded.load(), LowPower));
+            GEngine->SetMaxFPS(Presentation(OriginalCap, ExplicitCap, Heat.Level, Occluded.load(),
+                                            LowPower || TitleRate.Idle(Now)));
         }
         UE_LOG(
             LogBooth, Display,

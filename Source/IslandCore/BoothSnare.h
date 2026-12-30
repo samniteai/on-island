@@ -30,6 +30,7 @@ struct FBoothSnare
         Tail = FHit{};
         Clocked = false;
         Render();
+        Smooth(Hz);
     }
 
     // Audio thread, once per block. Keys 1..4 are 1/8, 1/4, 1/2 and 1 beat.
@@ -40,7 +41,7 @@ struct FBoothSnare
         NextKick = bKick; // Changing instrument leaves the sounding voice alone.
         if (!Key)
             Clocked = false;
-        const float Pitch = Semitones < -12 ? -12 : Semitones > 12 ? 12 : Semitones;
+        const float Pitch = Semitones < -Range ? -Range : Semitones > Range ? Range : Semitones;
         Goal = (NextKick ? BaseStep : SnareStep) * std::exp2(float(Pitch) / 12.f);
         if (NextKick)
             return;
@@ -157,16 +158,17 @@ private:
         if (Pitch < 0)
             return (Pitch < -1.f ? -1.f : Pitch) * (bLoft ? .56f : .36f);
         // dB relative to the original tuning curve. Index 0 retains unity.
-        static constexpr float Club[] = {0.f,   .46f,  1.34f, 1.66f, 1.50f, 1.34f, 1.64f,
-                                         2.15f, 2.37f, 2.50f, 2.95f, 4.02f, 4.16f};
-        static constexpr float Yard[] = {0.f,   .61f,  1.55f, 2.37f, 2.86f, 3.05f, 3.12f,
-                                         2.85f, 2.48f, 2.40f, 2.74f, 3.36f, 4.00f};
-        static constexpr float Terrace[] = {0.f,   .77f,  1.68f, 2.20f, 2.26f, 1.73f, 1.04f,
-                                            1.01f, 1.47f, 2.15f, 2.81f, 3.43f, 4.00f};
+        static constexpr float Club[Range + 1] = {0.f,   .46f,  1.34f, 1.66f, 1.50f, 1.34f, 1.64f, 2.15f, 2.37f,
+                                                  2.50f, 2.95f, 4.02f, 4.16f, 3.72f, 3.55f, 4.41f, 4.95f};
+        static constexpr float Yard[Range + 1] = {0.f,   .61f,  1.55f, 2.37f, 2.86f, 3.05f, 3.12f, 2.85f, 2.48f,
+                                                  2.40f, 2.74f, 3.36f, 4.00f, 4.93f, 5.79f, 6.60f, 7.00f};
+        static constexpr float Terrace[Range + 1] = {0.f,   .77f,  1.68f, 2.20f, 2.26f, 1.73f, 1.04f, 1.01f, 1.47f,
+                                                     2.15f, 2.81f, 3.43f, 4.00f, 3.76f, 3.18f, 3.53f, 4.80f};
         const float* Curve = bLoft ? Terrace : bOutdoor ? Yard : Club;
-        const int I = Pitch < 12.f ? int(Pitch) : 11;
+        const int I = Pitch < Range ? int(Pitch) : Range - 1;
         return Curve[I] + (Curve[I + 1] - Curve[I]) * (Pitch - I);
     }
+    static constexpr int Range = 16; // semitones either way
 
     static constexpr int SourceRate = 32000, Length = SourceRate * 3 / 10;
 
@@ -183,6 +185,7 @@ private:
     float Wire = 0.f, Body = 0.f, WirePole = 1.f, BodyPole = 1.f;
     bool Manual = false;
     std::int16_t KickWave[Length + 3] = {};
+    std::int16_t HighWave[BoothSnareSample::Length + 3] = {};
     float BaseStep = 1, SnareStep = 1, SnareGain = 1, Goal = 1, FadeStep = 1, PitchSlide = 1;
     int Key = 0, Guard = 0, GuardFrames = 0;
     unsigned int Count = 0;
@@ -197,10 +200,15 @@ private:
             return 0;
         const int I = int(H.At);
         const float T = H.At - I;
-        const auto* Wave = H.Kick ? KickWave : BoothSnareSample::Wave;
-        const float A = Wave[I], B = Wave[I + 1], C = Wave[I + 2], D = Wave[I + 3];
-        const float M = .5f * (C - A), N = .5f * (D - B);
-        const float Y = (((2 * (B - C) + M + N) * T + 3 * (C - B) - 2 * M - N) * T + M) * T + B;
+        const auto Read = [I, T](const std::int16_t* Wave) {
+            const float A = Wave[I], B = Wave[I + 1], C = Wave[I + 2], D = Wave[I + 3];
+            const float M = .5f * (C - A), N = .5f * (D - B);
+            return (((2 * (B - C) + M + N) * T + 3 * (C - B) - 2 * M - N) * T + M) * T + B;
+        };
+        float Y = Read(H.Kick ? KickWave : BoothSnareSample::Wave);
+        const float High = H.Kick ? 0.f : 8.41f * (H.Step / SnareStep - 2.f);
+        if (High > 0.f)
+            Y += (Read(HighWave) - Y) * (High < 1.f ? High : 1.f);
         // Retain the existing kick trim.
         // Lower notes stretch the decay to twice its length. Ease just
         // that extra energy down after the transient, even through bends.
@@ -209,13 +217,44 @@ private:
         {
             const float Progress = (H.At - .024f * BoothSnareSample::Rate) / (.034f * BoothSnareSample::Rate);
             const float Taper = Progress < 0.f ? 0.f : Progress > 1.f ? 1.f : Progress;
-            TailGain -= .72f * (1.f - H.Step / SnareStep) * Taper;
+            const float Slow = H.Step / SnareStep;
+            TailGain -= (.72f * (1.f - Slow) + (Slow < .5f ? 1.2f * (.5f - Slow) : 0.f)) * Taper;
         }
         const float Value = Y * H.Fade * H.Gain * ((H.Kick ? .63f : TailGain) / 32768.f);
         H.At += H.Step;
         if (Release)
             H.Fade -= H.Kick ? FadeStep : .5f * FadeStep;
         return Value;
+    }
+
+    // A band-limited copy for high pitches, so they do not alias.
+    void Smooth(int Hz)
+    {
+        constexpr int Side = 40;
+        constexpr double Pi = 3.141592653589793;
+        const double Cut = .5 * Hz / std::exp2(Range / 12.) / BoothSnareSample::Rate * .93;
+        const auto* Wave = BoothSnareSample::Wave;
+        float Tap[Side + 1];
+        double Sum = 0.;
+        for (int K = 0; K <= Side; ++K)
+        {
+            const double Hann = .5 + .5 * std::cos(Pi * K / (Side + 1));
+            Tap[K] = float((K ? std::sin(2. * Pi * Cut * K) / (Pi * K) : 2. * Cut) * Hann);
+            Sum += K ? 2. * Tap[K] : Tap[K];
+        }
+        for (float& T : Tap)
+            T = float(T / Sum);
+        for (int I = 0; I < BoothSnareSample::Length + 3; ++I)
+        {
+            float Y = Tap[0] * Wave[I];
+            for (int K = 1; K <= Side; ++K)
+                Y += Tap[K] *
+                     ((I >= K ? Wave[I - K] : 0) + (I + K < BoothSnareSample::Length + 3 ? Wave[I + K] : 0));
+            HighWave[I] = Cut < .5 ? std::int16_t(std::lround(Y < -32767.f  ? -32767.f
+                                                              : Y > 32767.f ? 32767.f
+                                                                            : Y))
+                                   : Wave[I];
+        }
     }
 
     void Render()

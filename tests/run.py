@@ -186,7 +186,7 @@ with tempfile.TemporaryDirectory(prefix="island-fresh-") as temporary:
     (home / "Downloads").symlink_to(sample.parent, target_is_directory=True)
     (home / "Music/link.xml").symlink_to(sample)
     export(home / "Music/.hidden.xml", locations)
-    export(home / "Music/Unrelated/Deep.xml", locations)
+    export(home / "Music/One/Two/Three/Four/Too deep.xml", locations)
     malformed = (
         b"<plist/>", b"<!-- <DJ_PLAYLISTS><COLLECTION/></DJ_PLAYLISTS> --><other/>",
         b"<other><DJ_PLAYLISTS><COLLECTION/></DJ_PLAYLISTS></other>",
@@ -198,9 +198,12 @@ with tempfile.TemporaryDirectory(prefix="island-fresh-") as temporary:
     for i, contents in enumerate(malformed):
         (home / f"Music/Decoy {i}.xml").write_bytes(contents)
     find()
-    print("PASS no false match from hidden, nested, linked, non-rekordbox, DTD or truncated XML")
+    print("PASS no false match from hidden, deeply nested, linked, non-rekordbox, DTD or truncated XML")
 
     (home / "Downloads").unlink()
+    nested = stamp(export(home / "Music/One/Two/Three/Nested.xml", locations), 0)
+    find(nested)
+    nested.unlink()
     known = stamp(export(home / "Library/Pioneer/rekordbox/rekordbox.xml", locations), 1)
     find(known)
     paths = []
@@ -212,7 +215,7 @@ with tempfile.TemporaryDirectory(prefix="island-fresh-") as temporary:
         stamp(path, 6)
     find(paths[-1])
     assert not index.exists()
-    print("PASS direct discovery in all four save folders and the known default, newest wins and Music wins ties")
+    print("PASS discovery three folders down, in all four save folders and the known default, newest wins and Music wins ties")
 
     target = paths[2]
     large = sample.read_bytes().replace(b"</COLLECTION>", b" " * 85000 + b"</COLLECTION>")

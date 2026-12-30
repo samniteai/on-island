@@ -17,6 +17,14 @@
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
 #include "Algo/BinarySearch.h"
+static bool LoadCancelled()
+{
+#if PLATFORM_MAC
+    return IslandAudio::FLoadQueue::Cancelled();
+#else
+    return false;
+#endif
+}
 
 static ESongPart PartFrom(const FString& Kind)
 {
@@ -90,15 +98,31 @@ TSharedPtr<FBoothSong> FBoothSong::Load(const FString& JsonPath, FString& Error,
 #if PLATFORM_MAC || PLATFORM_WINDOWS
     if (bWithAudio && bLocal)
     {
-        std::vector<int16_t> Stereo;
         std::vector<uint8_t> Columns;
         const FString File = J->GetStringField(TEXT("localFile"));
+#if PLATFORM_MAC
+        const auto Append = [](void* Out, const int16_t* Samples, size_t Count, size_t Reserve) -> const int16_t* {
+            auto& PCM = *static_cast<TArray<int16>*>(Out);
+            PCM.Reserve(int32(Reserve));
+            PCM.Append(Samples, int32(Count));
+            return PCM.GetData();
+        };
+        if (!IslandAudio::DecodeInto(TCHAR_TO_UTF8(*File), &S->Pcm, Append, Columns))
+        {
+            Error = TEXT("local audio offline, unsupported, or longer than 30 minutes");
+            return nullptr;
+        }
+#else
+        std::vector<int16_t> Stereo;
         if (!IslandAudio::Decode(TCHAR_TO_UTF8(*File), Stereo, Columns))
         {
             Error = TEXT("local audio offline, unsupported, or longer than 30 minutes");
             return nullptr;
         }
         S->Pcm.Append(Stereo.data(), int32(Stereo.size()));
+#endif
+        if (LoadCancelled())
+            return nullptr;
         S->Wave.Append(Columns.data(), int32(Columns.size()));
         const double Duration = double(S->Pcm.Num()) / 88200.;
         while (S->Beats.Num() && S->Beats.Last() >= Duration)
@@ -110,7 +134,7 @@ TSharedPtr<FBoothSong> FBoothSong::Load(const FString& JsonPath, FString& Error,
         // Keep exported and variable grids intact, including their first beat.
         if (S->Beats.Num() < 2 && Duration > 1.)
         {
-            const auto Estimate = IslandTempo::Estimate(Stereo.data(), Stereo.size() / 2);
+            const auto Estimate = IslandTempo::Estimate(S->Pcm.GetData(), S->Pcm.Num() / 2);
             const bool bTimed = Estimate.Bpm > 0.;
             S->bMeasuredTempo = bTimed;
             if (!(S->Bpm >= 30 && S->Bpm <= 350))
@@ -191,6 +215,8 @@ TSharedPtr<FBoothSong> FBoothSong::Load(const FString& JsonPath, FString& Error,
             S->Borders.AddUnique(I);
         }
     }
+    if (LoadCancelled())
+        return nullptr;
     S->FindArc();
     if (!S->Phrases.Num())
         S->PhrasesFromLabels(Labels);
@@ -386,16 +412,19 @@ void FBoothSong::FindArc()
     Rest(Done, N);
     if (Phrases.Num())
         Phrases.Last().End = Seconds;
-    FindPattern(R);
+    if (!LoadCancelled())
+        FindPattern(R);
 }
 
 void FBoothSong::FindPattern(const BoothArc::FArc& Arc)
 {
     const std::vector<double> At(Beats.GetData(), Beats.GetData() + Beats.Num());
     const std::vector<uint8_t> Number(BeatNumber.GetData(), BeatNumber.GetData() + BeatNumber.Num());
-    BoothPattern::FEar Ear =
-        Pcm.Num() ? BoothPattern::Listen(Pcm.GetData(), Pcm.Num() / Channels, Channels, SampleRate, At)
-                  : BoothPattern::Listen(Wave.GetData(), Wave.Num() / 3, WavePerSecond, At);
+    BoothPattern::FEar Ear = Pcm.Num() ? BoothPattern::Listen(Pcm.GetData(), Pcm.Num() / Channels, Channels,
+                                                              SampleRate, At, LoadCancelled)
+                                       : BoothPattern::Listen(Wave.GetData(), Wave.Num() / 3, WavePerSecond, At);
+    if (LoadCancelled())
+        return;
     Notes = MakeShared<BoothPattern::FPattern>(BoothPattern::Find(Ear, Number, Arc));
 }
 

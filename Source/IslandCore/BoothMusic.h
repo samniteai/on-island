@@ -17,6 +17,10 @@ namespace BoothMusic
     {
         return bGuide ? GuideActions : LibraryActions;
     }
+    inline bool HasSavedRekordbox()
+    {
+        return bPrevious && Active == Source::Rekordbox;
+    }
 
     // Order on screen is independent of the stored library identifiers.
     inline Source SourceAt(int32 Row)
@@ -32,6 +36,7 @@ namespace BoothMusic
     inline FVector2D LastMouse(-1, -1);
     inline bool bTrackMouse = false;
     inline FString Problem;
+    inline FString Linked, Advice;
 
     bool CanStartEarly();
     void StartEarly();

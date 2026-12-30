@@ -184,7 +184,7 @@ int32 ABoothCrowd::Speaker(const FTalkLine& L, int32 First)
     for (int32 I = 0; I < People.Num(); ++I)
     {
         const FPerson& P = People[I];
-        if (I == First || P.bFan || P.bGuestA || P.bTwoPhones || P.bGuard || P.bDon || P.bGuestD || I == Filmer ||
+        if (I == First || P.bFan || P.bGuestA || P.bTwoPhones || P.bGuard || P.bGuestF || P.bGuestD || I == Filmer ||
             !Looks.IsValidIndex(P.Look) || Looks[P.Look].Face == TEXT("GuestC") || Looks[P.Look].bWoman != L.bWoman)
             continue;
         const FVector At = Mouth(P);
@@ -222,7 +222,7 @@ void ABoothCrowd::LookForTalk(float Dt)
     if (Chat.Target < 0)
     {
         const bool bTable = Chat.Lines[Chat.Cue].Name == TEXT("11");
-        Chat.Target = People.IndexOfByPredicate([&](const FPerson& P) { return bTable ? P.bDon : P.bTwoPhones; });
+        Chat.Target = People.IndexOfByPredicate([&](const FPerson& P) { return bTable ? P.bGuestF : P.bTwoPhones; });
         if (Chat.Target < 0)
             return;
     }
@@ -511,7 +511,7 @@ void ABoothCrowd::WritePeople()
                              P.Home.X, P.Home.Y, P.Home.Z,
                              P.bTwoPhones          ? TEXT("twophones")
                              : P.bGuard            ? TEXT("guard")
-                             : P.bDon || P.bGuestD ? TEXT("special")
+                             : P.bGuestF || P.bGuestD ? TEXT("special")
                              : P.bMoves            ? TEXT("makes way")
                                                    : TEXT(""),
                              *Looks[P.Look].Face.ToString());

@@ -24,17 +24,21 @@ if (Page == 0 && BoothMusic::bVisible && !FBoothCrate::Checking())
     if (BoothMusic::bGuide)
     {
         const FLinearColor Aqua = Hex(TEXT("64efff"), A);
-        const bool bSaved = BoothMusic::bPrevious && BoothMusic::Active == BoothMusic::Source::Rekordbox;
+        const bool bSaved = BoothMusic::HasSavedRekordbox();
         Hud->Say(TEXT("Connect rekordbox"), Cx, Y + 184 * S, 40 * S, Ink, true);
         const bool FindError = bError && BoothMusic::bFromFindXML;
         const bool OtherError = bError && !FindError;
+        const bool Advise = !bError && !BoothMusic::Advice.IsEmpty();
         const FString Intro =
             OtherError ? BoothMusic::Problem
-                       : FString(BoothMusic::Found.xml
-                                     ? TEXT("Already exported? Select Find XML to import your playlists.")
-                                     : TEXT("Already have an XML file? Skip to Find XML."));
-        Hud->Say(Hud->Fit(Intro, 19 * S, 690 * S, false), Cx, Y + 228 * S, 19 * S, OtherError ? Gold : Muted,
-                 false);
+            : Advise   ? BoothMusic::Advice
+            : !BoothMusic::Linked.IsEmpty()
+                ? FString(TEXT("Connected: ")) + BoothMusic::Linked
+                : FString(BoothMusic::Found.xml
+                              ? TEXT("Already exported? Select Find XML to import your playlists.")
+                              : TEXT("Already have an XML file? Skip to Find XML."));
+        Hud->Say(Hud->Fit(Intro, 19 * S, 690 * S, false), Cx, Y + 228 * S, 19 * S,
+                 OtherError || Advise ? Gold : Muted, false);
         Hud->Say(TEXT("1.  Open rekordbox and choose"), Cx, Y + 288 * S, 21 * S, Ink, true);
         Hud->Say(TEXT("File  >  Export Collection in xml format"), Cx, Y + 325 * S, 24 * S, Aqua, true);
         Hud->Say(TEXT("2.  Save the file in Music, then come back here."), Cx, Y + 368 * S, 21 * S, Ink, true);
@@ -71,8 +75,8 @@ if (Page == 0 && BoothMusic::bVisible && !FBoothCrate::Checking())
                     Hud->Say(Hud->Fit(BoothMusic::Problem, 18 * S, Width - 32 * S, true), Cx, Mid + 16 * S, 18 * S,
                              Hex(TEXT("ff7777"), A), true);
                 else
-                    Hud->Say(TEXT("Import the newest XML in Music, Downloads, Desktop or Documents"), Cx,
-                             Mid + 16 * S, 17 * S, Muted, false);
+                    Hud->Say(TEXT("Finds your newest XML. If macOS asks, choose Allow."), Cx, Mid + 16 * S, 17 * S,
+                             Muted, false);
             }
             else
             {
@@ -85,12 +89,15 @@ if (Page == 0 && BoothMusic::bVisible && !FBoothCrate::Checking())
         return;
     }
     Hud->Say(TEXT("Choose your music library"), Cx, Y + 196 * S, 40 * S, Ink, true);
-    const FString Help = bError
-                             ? BoothMusic::Problem
+    const bool Advise = !bError && !BoothMusic::Advice.IsEmpty();
+    const FString Help = bError ? BoothMusic::Problem
+                         : Advise
+                             ? BoothMusic::Advice
                              : FString(BoothMusic::Found.xml
                                            ? TEXT("Your rekordbox export is ready to connect.")
                                            : TEXT("Need a rekordbox XML? Choose rekordbox for step-by-step help."));
-    Hud->Say(Hud->Fit(Help, 19 * S, 650 * S, false), Cx, Y + 243 * S, 19 * S, bError ? Gold : Muted, false);
+    Hud->Say(Hud->Fit(Help, 19 * S, 650 * S, false), Cx, Y + 243 * S, 19 * S, bError || Advise ? Gold : Muted,
+             false);
     const auto Browse = BoothMusic::BrowseSource();
     const TCHAR* BrowseLabel =
         Browse == BoothMusic::Source::Rekordbox ? TEXT("Choose rekordbox XML") : TEXT("Choose another folder");
@@ -138,9 +145,10 @@ if (Page == 0 && BoothMusic::bVisible && !FBoothCrate::Checking())
             Fill(C, Ix - 15 * S, Mid - 7 * S, 30 * S, 4 * S, Night);
         }
         Hud->Say(IsRekordbox ? TEXT("rekordbox") : TEXT("General"), X + 88 * S, Mid - 14 * S, 25 * S, Ink, true, 0);
-        Hud->Say(IsRekordbox ? TEXT("Import tracks and playlists from XML")
-                             : TEXT("Find songs in your Music folder"),
-                 X + 88 * S, Mid + 17 * S, 17 * S, Muted, false, 0);
+        const FString Line = !IsRekordbox                   ? FString(TEXT("Find songs in your Music folder"))
+                             : BoothMusic::Linked.IsEmpty() ? FString(TEXT("Import tracks and playlists from XML"))
+                                                            : Hud->Fit(BoothMusic::Linked, 17 * S, 400 * S, false);
+        Hud->Say(Line, X + 88 * S, Mid + 17 * S, 17 * S, Muted, false, 0);
         const bool Current =
             BoothMusic::bPrevious && BoothMusic::SourceAt(I) == BoothMusic::Active && FBoothCrate::Get().bReady;
         if (Current || (IsRekordbox && (BoothMusic::Found.xml || BoothMusic::Found.analysis)))

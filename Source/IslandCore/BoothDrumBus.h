@@ -25,6 +25,8 @@ struct FBoothDrumBusSettings
     float Overload = 1;
     float On = 1; // 0: the booth sounds as it did before
     float Level = 0; // dB on top of what comes out, for the booth only
+    float Ride = 0; // where loud lows start to be held back, 1 = full. 0 turns it off
+    float Weight = 0; // dB on the lows after their own ceiling
     // ---- MEASURED, all at Boom 37 %, Decay 100 %
     float BoomRing = .162f; // seconds until a quiet boom is 60 dB down
     float BoomDepth = .953f; // how much of the ringing low pass is taken out of the lows. It sounds like adding:
@@ -55,6 +57,8 @@ struct FBoothDrumBusSettings
                      {"crunch_from_overload", &Overload, 0, 3},
                      {"on", &On, 0, 1},
                      {"booth_level_db", &Level, -12, 6},
+                     {"ride", &Ride, 0, 4},
+                     {"weight_db", &Weight, 0, 6},
                      {"measured_boom_ring_s", &BoomRing, .03f, 2},
                      {"measured_boom_depth", &BoomDepth, 0, 2},
                      {"measured_low_roof", &LowRoof, .2f, 4},
@@ -85,6 +89,7 @@ struct FBoothDrumBus
                                            // bass boost of the hard type (dB)
     static constexpr float CompAt = .18f, CompRatio = 3.f,
                            CompMake = 2.f; // where the compressor starts (-15 dB), its ratio and its makeup (6 dB)
+    static constexpr float RideStay = .015f, RideBack = .080f, RideIn = .003f, RideOut = .004f;
     // ---- how it sits in the game
     static constexpr float Full = 1.f;
     static constexpr float Over = 4.6f; // MEASURED: how many dB that song goes over full at its loudest. Every 1 of
@@ -139,6 +144,8 @@ struct FBoothDrumBus
         Goal[Out] = Db(In.Output);
         Goal[Push] = Db(std::max(0.f, In.Overload - 1) * Over);
         Goal[Bite] = std::min(1.f, In.Overload);
+        Goal[Ride] = In.Ride > 0 ? 1.f : 0.f;
+        Goal[Weight] = Db(In.Weight);
         Goal[Level] = Db(In.Level);
         Type = int(In.Type + .5f);
         bOn = In.On > .5f;
@@ -228,11 +235,23 @@ struct FBoothDrumBus
         S.Quick = std::max(Thin, S.Quick * Fast);
         S.Hit += (S.Quick - S.Hit) * (S.Quick > S.Hit ? HitUp : HitDown);
         S.Slow += (S.Quick - S.Slow) * (S.Quick > S.Slow ? SlowUp : SlowDown);
+        if (Deep >= S.Crest)
+        {
+            S.Crest = Deep;
+            S.Stay = Stay;
+        }
+        else if (S.Stay > 0)
+            --S.Stay;
+        else
+            S.Crest -= S.Crest * CrestFall;
+        S.Under += (Down - S.Under) * (Down > S.Under ? DownFast : UpFast);
+        const float Held = Short * (1 - S.Under);
         for (int C = 0; C < 2; ++C)
         {
             // ---- the lows bend under their own ceiling, everything adds up, and the sum bends under full
-            const float LowIn = Lows[C] * Short, Bent = Now.V[LowTop] / Now.V[Push];
-            X[C] = (LowIn + (Bent * Sine(LowIn / Bent) - LowIn) * Now.V[Bite] + Rest[C] * Snap) * Now.V[Out];
+            const float LowIn = Lows[C] * Held, Bent = Now.V[LowTop] / Now.V[Push];
+            X[C] = ((LowIn + (Bent * Sine(LowIn / Bent) - LowIn) * Now.V[Bite]) * Now.V[Weight] + Rest[C] * Snap) *
+                   Now.V[Out];
             const float Mixed = S.Dry[C][(S.Count - Early) & Hold];
             X[C] = Mixed + (X[C] - Mixed) * Now.V[Mix];
             Peak = std::max(Peak * .9999f, std::fabs(X[C] * Now.V[Push]));
@@ -280,6 +299,8 @@ private:
         Mids,
         Highs,
         Swell,
+        Ride,
+        Weight,
         Knobs
     };
 
@@ -394,14 +415,16 @@ private:
         FOver Drive[2], Over[2];
         FTwo Shelf[2], Split[2][3], Top[2][3], Dip[2];
         float Boom[2][2], Damp[2], Lim[2];
-        float Hear, Env, Peak, Quick, Hit, Slow;
+        float Hear, Env, Peak, Quick, Hit, Slow, Crest, Under;
+        int Stay;
         unsigned Count;
     } S;
 
     float K4[Taps * Times + 1] = {}, Rate = 48000, Slide = 0, Fast = 0, CompUp = 0, CompDown = 0, EnvFall = 0,
                             TopFall = 0, HitUp = 0, HitDown = 0, SlowUp = 0, SlowDown = 0, LimFall = 0, Short = 1,
-                            Snap = 1, HardMore = 0, Turn = 0, Loss = 0, Lean = 0, DishGain = 0, Settle = 1;
-    int Type = 0;
+                            Snap = 1, HardMore = 0, Turn = 0, Loss = 0, Lean = 0, DishGain = 0, Settle = 1,
+                            Down = 0, DownFast = 0, UpFast = 0, CrestFall = 0;
+    int Type = 0, Stay = 0;
     bool bOn = true, bFresh = true;
     FCut Bass, AtLow, AtHigh, Dish;
 
@@ -434,10 +457,10 @@ private:
 
     void Block() // every 16 samples: glide the knobs, set the filters
     {
-        static constexpr float Nothing[Knobs] = {
-            1,  0, 1, 1, 0, 1, 0, 0, 1, -1, 0, -1,
-            -1, 0, 1, 1, 1, 0, 1, 1, 1, 1}; // every knob where it does nothing, in the order of EKnob. -1: stays,
-                                            // it has nothing to do by then
+        // Every knob where it does nothing, in the order of EKnob. -1: stays,
+        // it has nothing to do by then.
+        static constexpr float Nothing[Knobs] = {1,  0, 1, 1, 0, 1, 0, 0, 1, -1, 0, -1,
+                                                 -1, 0, 1, 1, 1, 0, 1, 1, 1, 1,  0, 1};
         const float G = bFresh ? 1 : 1 - std::pow(1 - Slide, 16.f);
         for (int N = 0; N < Knobs; ++N)
         {
@@ -458,6 +481,15 @@ private:
         SlowUp = Pole(.025f);
         SlowDown = Pole(.160f);
         LimFall = std::exp(-1 / (.004f * Rate * Times));
+        Stay = int(RideStay * Rate);
+        CrestFall = Pole(RideBack);
+        DownFast = Pole(RideIn);
+        UpFast = Pole(RideOut);
+        if (S.Crest < 1e-6f)
+            S.Crest = 0;
+        if (S.Under < 1e-6f)
+            S.Under = 0;
+        Down = Now.V[Ride] > 0 && S.Crest > Is.Ride ? 1 - std::pow(Is.Ride / S.Crest, Now.V[Ride]) : 0.f;
         Bass.Set(90, Rate, Root);
         AtLow.Set(LowSplit, Rate, Root);
         AtHigh.Set(HighSplit, Rate, Root);

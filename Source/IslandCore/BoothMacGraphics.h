@@ -62,9 +62,25 @@ namespace BoothMacGraphics
         }
     }
 
-    // Only read and changed on the game thread. A fresh launch always
-    // returns to 60. The opt-in setting never changes scene quality.
+    // Macs with 8 GB of memory start in the low power setting.
+    inline bool DefaultLowPower(int GiB, int Override)
+    {
+        return GiB > 0 && GiB <= 8 && Override <= 0;
+    }
+
+    // Only read and changed on the game thread. A fresh launch returns to the
+    // default for this Mac. The setting never changes scene quality.
     inline bool LowPower = false;
+
+    // The still title screen slows down two seconds after the last input.
+    struct FTitleRate
+    {
+        bool Drawn = false;
+        double ActiveUntil = 0.;
+        void Input(double Now) { ActiveUntil = std::max(ActiveUntil, Now + 2.); }
+        bool Idle(double Now) const { return Drawn && Now >= ActiveUntil; }
+    };
+    inline FTitleRate TitleRate;
 
     inline float FrameLimit(int Default, float Original, int Override, int Heat)
     {

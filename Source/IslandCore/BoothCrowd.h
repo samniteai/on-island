@@ -331,7 +331,7 @@ private:
         float Yaw = 0, Scale = 1, Turn = 0, Side = 1, Luck = 0, Quick = 5, Near = 0;
         FVector2D Off = FVector2D::ZeroVector, Vel = FVector2D::ZeroVector, Aim = FVector2D::ZeroVector;
         int32 Blob = -1;
-        bool bGuard = false, bTwoPhones = false, bGuestA = false, bGuestB = false, bDon = false, bGuestD = false,
+        bool bGuard = false, bTwoPhones = false, bGuestA = false, bGuestB = false, bGuestF = false, bGuestD = false,
              bMoves = false, bAim = false, bDj = false, bWatch = false, bLook = false;
         float Booth = 0;
 

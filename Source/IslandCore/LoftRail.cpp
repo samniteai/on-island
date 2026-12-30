@@ -108,17 +108,5 @@ namespace LoftRail
     void FRow::Open(AActor* Owner)
     {
         Initial(Owner);
-        UStaticMesh* Cube = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube"));
-        UMaterialInterface* Deck =
-            LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Mat/MI_LoftCharcoal.MI_LoftCharcoal"));
-        if (Cube && Deck)
-        {
-            // The original seven guests still need the three step surfaces.
-            // Extend the audience side 8 cm to support the shifted heels.
-            Piece(Owner, Cube, Deck, FTransform(FQuat::Identity, FVector(140.5, 0, -42), FVector(.57, 2.50, .40)));
-            for (int32 Side : {-1, 1})
-                Piece(Owner, Cube, Deck,
-                      FTransform(FQuat::Identity, FVector(140.5, Side * 152, -48), FVector(.57, .54, .28)));
-        }
     }
 }

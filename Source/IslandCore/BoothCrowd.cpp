@@ -65,6 +65,7 @@ static FAutoConsoleCommand GBoothCrowdFilm(
 
 namespace
 {
+    BoothGuard::FPost GuardPosts[6];
     struct FTint
     {
         float Share;
@@ -709,6 +710,7 @@ UInstancedStaticMeshComponent* ABoothCrowd::Part(
     C->SetVisibleInRayTracing(false);
     C->SetBoundsScale(1.5f);
     C->SetupAttachment(RootComponent);
+    BoothDensity::Lighten(C, M);
     C->RegisterComponent();
     Parts.Add(C);
     Have.Add({M, Skin}, C);
@@ -773,7 +775,7 @@ void ABoothCrowd::BeginPlay()
 #if !UE_BUILD_SHIPPING
     const bool bCheckWardrobe = FParse::Param(FCommandLine::Get(), TEXT("CheckWardrobe"));
 #endif
-    const bool bCD01 = Venue == TEXT("Motley");
+    const bool bRoomFour = Venue == TEXT("Motley");
     bLoft = Venue == TEXT("Loft");
     // Finish the array before keeping pointers to individual guests.
     BoothDensity::Fill(Venue, Spots, this);
@@ -788,6 +790,7 @@ void ABoothCrowd::BeginPlay()
     const FCrowdSpot* FanSpot = nullptr;
     // Only the departing guest needs independently hideable body and clothing.
     decltype(Have) FanParts;
+    decltype(Have) BehindParts;
     if (FloorStyle == BoothGroove::Fugue)
     {
         const FName Wardrobe[] = {TEXT("MI_Female_Party_01_crop_shorts"), TEXT("MI_Female_Shades_03_crop_skirt"),
@@ -958,7 +961,7 @@ void ABoothCrowd::BeginPlay()
     const FCrowdSpot* BrimSpot = nullptr;
     UStaticMesh* BrimMesh = nullptr;
     UMaterialInterface* BrimSkin = nullptr;
-    if (bCD01 || bLoft)
+    if (bRoomFour || bLoft)
     {
         const FVector2D Indoor[] = {{302, -405}, {286, 251}, {603, -591}, {682, 195}, {975, -487}, {1080, 203}};
         const FVector2D Posts[] = {{306, -308}, {252, 235}, {577, -451}, {667, 400}, {933, -150}, {938, -614}};
@@ -986,7 +989,7 @@ void ABoothCrowd::BeginPlay()
             }
         }
     }
-    if (bCD01)
+    if (bRoomFour)
     {
         // GuestD replaces the man in black in the BesideR group, one
         // guest in from the right monitor. Use the existing booth movement.
@@ -1046,7 +1049,7 @@ void ABoothCrowd::BeginPlay()
     }
     // Share the phone meshes whose local bounds include all 31 motion clips.
     // Keep the matching rig from this map when running against older cooked data.
-    if (bCD01)
+    if (bRoomFour)
     {
         TMap<UStaticMesh*, UStaticMesh*> Animated;
         for (FCrowdLook& Look : Looks)
@@ -1071,7 +1074,7 @@ void ABoothCrowd::BeginPlay()
     // look after the random pools so it only replaces the chosen booth spot.
     const FCrowdSpot* GuestCSpot = nullptr;
     int32 GuestCLook = INDEX_NONE;
-    if (bCD01)
+    if (bRoomFour)
     {
         const FVector BesideLeft(-82., -137.6, 0.);
         double Best = 15.;
@@ -1279,8 +1282,13 @@ void ABoothCrowd::BeginPlay()
         P.bDj = S.At.X > -150 && (Barrier() || FMath::Abs(S.At.Y) > DjFloorIn - 12 || S.At.X > -100);
         P.bWatch = S.Booth > 0 && !P.bMoves;
         Movers += P.bMoves;
+        if (S.Detail == BoothDensity::Behind)
+        {
+            P.Scale = .94f;
+            P.Hand = 2.f;
+        }
         // After normal rolls, so an assignment doesn't change the random choices for other people.
-        if (bCD01 || bLoft)
+        if (bRoomFour || bLoft)
             for (int32 J = 0; J < UE_ARRAY_COUNT(GuardSpots); ++J)
                 if (GuardSpots[J] == &S)
                 {
@@ -1288,7 +1296,7 @@ void ABoothCrowd::BeginPlay()
                     P.Look = GuardLooks[J];
                     P.Scale = 1.18f;
                     P.Yaw = (FVector(bLoft ? 730 : 430, -60, S.At.Z) - S.At).Rotation().Yaw;
-                    P.Rest = P.Calm = 12;
+                    P.Rest = P.Calm = bLoft ? 12 : J & 1 ? BoothGuard::Shift : BoothGuard::Stand;
                     P.Up = P.Wild = 23;
                     P.Film = P.Hand = 1.f;
                     P.Eager = 0.f;
@@ -1303,7 +1311,10 @@ void ABoothCrowd::BeginPlay()
                     break;
                 }
         if (P.bGuard)
+        {
+            GuardPosts[Guards.Num()] = BoothGuard::FPost(Guards.Num());
             Guards.Add(People.Num());
+        }
         if (&S == AtDecks && TwinMesh && TwinSkin)
         {
             P.bTwoPhones = true;
@@ -1345,7 +1356,7 @@ void ABoothCrowd::BeginPlay()
         }
         if (&S == DonSpot)
         {
-            P.bDon = true;
+            P.bGuestF = true;
             // Use the open side of the first row for his wider shoulders, clear
             // of the rail in IslandCore and between the two dancers in Wyrd.
             P.Home = Venue == TEXT("IslandCore") ? FVector(-80., 158., S.At.Z) : FVector(-123., 148., S.At.Z);
@@ -1407,7 +1418,7 @@ void ABoothCrowd::BeginPlay()
             UE_LOG(LogBooth, Display, TEXT("GuestC guest in %s at %s (booth %d, DJ side %d, moves %d)"), *Venue,
                    *P.Home.ToString(), int32(P.Booth > 0), int32(P.bDj), int32(P.bMoves));
         }
-        const bool bFixed = P.bGuard || P.HasOwnDance() || P.bTwoPhones || P.bDon || P.bGuestD || bGuestC;
+        const bool bFixed = P.bGuard || P.HasOwnDance() || P.bTwoPhones || P.bGuestF || P.bGuestD || bGuestC;
         const int32 StageSlot = FloorStyle == BoothGroove::Fugue && !bFixed && !S.bGuest && S.Booth <= 0 && !bGiven
                                     ? BoothPodium::Find(S.At.X, S.At.Y, S.At.Z)
                                     : INDEX_NONE;
@@ -1426,35 +1437,7 @@ void ABoothCrowd::BeginPlay()
         }
         // Cast regular men only. Give each silhouette a chance at the decks and
         // scatter the others across the floor, balconies and tables. Stay off staff posts.
-        const int32 RailSeat = bLoft && !bFixed ? BoothDensity::LoftRail(S.At) : INDEX_NONE;
-        if (RailSeat != INDEX_NONE)
-        {
-            // Keep the seven cast members on the steps, with the wall
-            // included in the same motion envelope as their neighbours.
-            P.RailSeat = RailSeat;
-            P.Home.X = LoftClearance::StandX[RailSeat];
-            Seen.Last().At = P.Home;
-            if (RailSeat == 1 || RailSeat == 5)
-            {
-                // Avoid the same face twice in this close group, even when a
-                // second outfit or a cap would pass the floor casting check.
-                const FName LookName(RailSeat == 1 ? TEXT("MI_Male_Adult_08_shirt")
-                                                   : TEXT("MI_Female_Adult_17_dress"));
-                const int32 At = Looks.IndexOfByPredicate(
-                    [LookName](const FCrowdLook& Q) { return Q.Near && Q.Skin && Q.Skin->GetFName() == LookName; });
-                if (At != INDEX_NONE)
-                {
-                    P.Look = At;
-                    Seen.Last().Look = At;
-                    Seen.Last().Face = Looks[At].Face;
-                }
-            }
-            P.Film = 1.f;
-            P.Scale = LoftClearance::Height[RailSeat];
-            P.Dance.Space.Front = (P.Home.X - LoftClearance::Boundary) / P.Scale;
-            P.Eager = .93f;
-        }
-        if (bClubLooks && !K.bWoman && !bFixed && StageSlot < 0 && &S != FanSpot && RailSeat == INDEX_NONE)
+        if (bClubLooks && !K.bWoman && !bFixed && StageSlot < 0 && &S != FanSpot)
         {
             FRandomStream Choice(HashCombineFast(DyeSeed ^ 0x6B9DDF41u, GetTypeHash(S.At)));
             const bool bCloseGuest = S.bGuest && FVector::DistSquared(S.At, FVector(-52, 0, 0)) < 285. * 285.;
@@ -1617,12 +1600,12 @@ void ABoothCrowd::BeginPlay()
             P.Mesh = Part(Have, GuestBMesh, GuestBSkin);
         else if (P.bGuestA)
             P.Mesh = Part(Have, GuestAMesh, GuestASkin);
-        else if (P.bDon)
+        else if (P.bGuestF)
             P.Mesh = Part(Have, DonMesh, DonSkin);
         else if (P.bTwoPhones)
             P.Mesh = Part(Have, TwinMesh, TwinSkin);
         else
-            P.Mesh = Part(Have,
+            P.Mesh = Part(S.Detail == BoothDensity::Behind ? BehindParts : Have,
                           P.bGuard || StageSlot >= 0 || S.Detail == 0 ? Body.Near
                           : S.Detail == 1 || bSocialDetail            ? Body.Mid
                                                                       : Body.Far,
@@ -1630,12 +1613,13 @@ void ABoothCrowd::BeginPlay()
         P.At = P.Mesh->AddInstance(X, true);
         if (!bFixed && P.Film < .3f && S.Detail < 2 && Body.Phone)
         {
-            if (!bCD01 && !bLoft)
+            if (!bRoomFour && !bLoft)
             {
                 P.Phone = Part(P.bFan ? FanParts : Have, Body.Phone, Body.PhoneSkin);
                 P.PhoneAt = P.Phone->AddInstance(X, true);
             }
-            else if (!S.bGuest && S.At.Z < -60 && Body.PhoneSkin)
+            else if (!S.bGuest && S.At.Z < -60 && Body.PhoneSkin &&
+                     LoftClearance::ClearClip(P.Dance, P.Home.X, P.Scale, 7) == 7)
             {
                 FilmingSpots.Add(People.Num());
                 if (!PhoneProp)
@@ -1754,13 +1738,14 @@ void ABoothCrowd::BeginPlay()
 #endif
         People.Add(P);
     }
-    if (bCD01 || bLoft)
+    BoothDensity::OrreryBehind.Start(BehindParts);
+    if (bRoomFour || bLoft)
     {
         Arrival = ABoothIntro::Get(this);
         if (ABoothShow* Show = ABoothShow::Get(this))
             AddTickPrerequisiteActor(Show);
     }
-    if (bCD01)
+    if (bRoomFour)
     {
         UE_LOG(LogBooth, Display, TEXT("ROOM FOUR %d guards, %d possible phone incidents"), Guards.Num(),
                FilmingSpots.Num());
@@ -2058,11 +2043,8 @@ void ABoothCrowd::BeginPlay()
                                       : BoothGroove::Unit(P.Dance.Seed + 73) < .65f ? 32
                                                                                     : P.Calm,
                                       false);
-            if (P.RailSeat != INDEX_NONE)
-            {
-                P.Rest = LoftClearance::ClearClip(P.Dance, P.Rest);
-                P.Calm = LoftClearance::ClearClip(P.Dance, P.Calm);
-            }
+            P.Rest = LoftClearance::ClearClip(P.Dance, P.Home.X, P.Scale, P.Rest);
+            P.Calm = LoftClearance::ClearClip(P.Dance, P.Home.X, P.Scale, P.Calm);
             P.D[6] = P.D[7] = float(P.Calm);
         }
         P.D[0] = Top.R;
@@ -2072,6 +2054,12 @@ void ABoothCrowd::BeginPlay()
             C->SetCustomData(At, MakeArrayView(P.D, Floats), false);
         });
     }
+    if (bRoomFour)
+        for (int32 I : Guards)
+        {
+            People[I].D[9] = BoothGuard::Held;
+            People[I].Mesh->SetCustomDataValue(People[I].At, 9, BoothGuard::Held, false);
+        }
     for (UInstancedStaticMeshComponent* C : Parts)
         C->MarkRenderStateDirty();
     if (FanBoard.IsValid())
@@ -2349,11 +2337,12 @@ void ABoothCrowd::WatchPhones(const FSongMoment& M, float Dt)
         }
         return true;
     };
-    auto Pose = [Beat](FPerson& P, int32 Clip, bool bCut = false) {
+    auto Pose = [Beat](FPerson& P, int32 Clip, bool bCut = false, float From = 0.f, float Look = 0.f) {
         P.D[6] = bCut ? float(Clip) : P.D[7];
         P.D[7] = float(Clip);
         P.D[8] = bCut ? -10000.f : Beat;
-        P.D[13] = P.D[14] = 0;
+        P.D[13] = From;
+        P.D[14] = Look;
         Each(P, [&P](UInstancedStaticMeshComponent* C, int32 At) {
             C->SetCustomData(At, MakeArrayView(P.D, Floats), true);
         });
@@ -2453,7 +2442,8 @@ void ABoothCrowd::WatchPhones(const FSongMoment& M, float Dt)
         PhoneProp->ClearInstances();
         F.Phone = nullptr;
         Pose(F, F.Rest, true);
-        Pose(G, G.Rest, true);
+        const float Look = int32(G.D[7]) == 23 ? G.D[13] : G.D[14];
+        Pose(G, G.Rest, true, Look, Look);
         const FTransform Rest(FRotator(0, G.Yaw - 90.f, 0), G.Home, FVector(1.32, 1.32, G.Scale));
         G.Mesh->UpdateInstanceTransform(G.At, Rest, true, true, false);
         UE_LOG(LogBooth, Display, TEXT("%s phone down after %.2fs"), Venue, CheckAge);
@@ -2478,14 +2468,17 @@ void ABoothCrowd::WatchPhones(const FSongMoment& M, float Dt)
     const bool bPoint = T < ReleaseAt;
     if (bPoint)
     {
-        if (int32(G.D[7]) != 23)
-            Pose(G, 23);
+        const bool bRaise = int32(G.D[7]) != 23;
         // The palm sits to the left of the guard's axis. Compensate for its
         // animated lateral offset so both his hand and the glint track the phone.
         const FVector Span = To - G.Home;
         const float Offset = FMath::Clamp(float(1.32 * Palm.X / FMath::Max(1., Span.Size2D())), -.45f, .45f);
-        GuardTurn = FMath::FindDeltaAngleDegrees(G.Yaw, float(Span.Rotation().Yaw) +
-                                                            FMath::RadiansToDegrees(FMath::Asin(Offset)));
+        const float Aim = FMath::FindDeltaAngleDegrees(G.Yaw, float(Span.Rotation().Yaw) +
+                                                                  FMath::RadiansToDegrees(FMath::Asin(Offset)));
+        if (bRaise)
+            Pose(G, 23, false, G.D[14], bLoft ? 0.f : -FMath::Asin(Offset) - BoothGuard::AimsAside);
+        GuardTurn =
+            bLoft || bRaise ? Aim : GuardTurn + FMath::FindDeltaAngleDegrees(GuardTurn, Aim) * FMath::Min(1.f, Dt);
         TurnAmount = FMath::SmoothStep(0.f, Blend, Beat - G.D[8]);
     }
     else
@@ -2497,6 +2490,7 @@ void ABoothCrowd::WatchPhones(const FSongMoment& M, float Dt)
             G.D[6] = G.D[7];
             G.D[7] = float(G.Rest);
             G.D[8] = Beat - Remaining;
+            Swap(G.D[13], G.D[14]);
             Each(G, [&G](UInstancedStaticMeshComponent* C, int32 At) {
                 C->SetCustomData(At, MakeArrayView(G.D, Floats), true);
             });
@@ -2546,6 +2540,7 @@ void ABoothCrowd::LookUp(const FVector& At, float Share, float Seconds)
 void ABoothCrowd::Tick(float Dt)
 {
     Super::Tick(Dt);
+    BoothDensity::OrreryBehind.Watch(UGameplayStatics::GetPlayerCameraManager(this, 0));
     const ABoothDeck* Deck = ABoothDeck::Get(this);
     if (!Deck || !People.Num())
         return;
@@ -2553,6 +2548,31 @@ void ABoothCrowd::Tick(float Dt)
     MakeWay(FMath::Min(Dt, .05f));
     Sound(M);
     Chatter(M, Dt);
+    if (!bLoft)
+        for (int32 I = 0; I < Guards.Num(); ++I)
+        {
+            FPerson& P = People[Guards[I]];
+            if (Guards[I] == FlyGuard)
+            {
+                P.D[13] = P.D[14] = 0.f;
+                continue;
+            }
+            if (Guards[I] == Guard)
+                continue;
+            const bool bBack = P.D[8] > M.Beat;
+            if (!bBack && (!M.bPlaying || M.Beat < P.D[8] + 1.6f || !GuardPosts[I].Next(Dt)))
+                continue;
+            P.D[6] = P.D[7];
+            P.D[13] = P.D[14];
+            P.D[8] = -10000.f;
+            if (!bBack)
+            {
+                P.D[7] = P.Rest = GuardPosts[I].Stance(P.Rest);
+                P.D[14] = GuardPosts[I].Look(P.D[13]);
+                P.D[8] = M.Beat;
+            }
+            P.Mesh->SetCustomData(P.At, MakeArrayView(P.D, Floats), true);
+        }
     if (PhoneProp)
     {
 #if !UE_BUILD_SHIPPING
@@ -2622,7 +2642,7 @@ void ABoothCrowd::Tick(float Dt)
     const float RoomTime = GetWorld()->GetTimeSeconds();
     const float ReturnAge = M.bPlaying && Big > .6f && M.Part == ESongPart::Drop ? S : -1.f;
     TSet<UInstancedStaticMeshComponent*> Dirty;
-    const int32 Many = FMath::Max(1, People.Num() / (S < .85f ? 3 : 8));
+    const int32 Many = FMath::Max(1, FMath::Min(People.Num(), 1600) / (S < .85f ? 3 : 8));
     const float Looked = RoomTime - LookFrom;
     const bool bLooks = Looked < LookLong * 1.2f + 1 && !bHold;
     for (int32 I = 0; I < Many; ++I)
@@ -2805,8 +2825,9 @@ void ABoothCrowd::Tick(float Dt)
                 P.LastMove = -1;
                 Go = BoothGroove::Fit(P.Dance, Request, bMoving);
             }
-            if (P.RailSeat != INDEX_NONE)
-                Go = LoftClearance::ClearClip(P.Dance, Go);
+            Go = LoftClearance::ClearClip(P.Dance, P.Home.X, P.Scale, Go);
+            if (P.Hand > 1.f && (BoothGroove::Up(Go) || Go == 7))
+                Go = P.Calm;
             // A few social glances during quieter phrases. Never take over
             // flight, filmed phone, player-follow or speech head turns.
             if (!P.bPaired && M.bPlaying && !bMoving && !bLook && !bLead && S > 20 && Go != 7 && !P.bMoves &&
@@ -3022,7 +3043,7 @@ void ABoothCrowd::MakeWay(float Dt)
                 {
                     FPerson &A = *Who[I], &B = *Who[J];
                     if (A.bDj || B.bDj || A.bFan || B.bFan || A.HasOwnDance() || B.HasOwnDance() || A.bTwoPhones ||
-                        B.bTwoPhones || A.bDon || B.bDon || A.bGuestD || B.bGuestD || A.Side != B.Side)
+                        B.bTwoPhones || A.bGuestF || B.bGuestF || A.bGuestD || B.bGuestD || A.Side != B.Side)
                         continue;
                     const FVector2D Ha(A.Home), Hb(B.Home);
                     if (FVector2D::DistSquared(A.Aim, Ha) + FVector2D::DistSquared(B.Aim, Hb) >
@@ -3427,9 +3448,6 @@ void ABoothCrowd::Report() const
                 else
                     ++Old;
                 Elevated += BoothGroove::Up(Id);
-                if (Q.RailSeat != INDEX_NONE)
-                    UE_LOG(LogBooth, Display, TEXT("LOFT step seat %d clip %d to %d change %.2f phase %.2f"),
-                           Q.RailSeat, int(Q.D[6]), Id, Q.D[8], Q.D[9]);
                 if (Q.Dance.StageSlot >= 0)
                     UE_LOG(
                         LogBooth, Display,

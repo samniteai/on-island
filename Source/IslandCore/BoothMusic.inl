@@ -18,6 +18,13 @@ namespace BoothMusic
                FFileHelper::SaveStringToFile(Key, *Temp, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM) &&
                Files.Move(*Path, *Temp, true);
     }
+    static void Look(const IslandLibrary::Detected& Now)
+    {
+        Found = Now;
+        Found.rekordbox |= !ABoothDeck::ConfiguredMakerRoot().IsEmpty();
+        Linked = FString(UTF8_TO_TCHAR(Now.linked.c_str()));
+        Advice = FString(UTF8_TO_TCHAR(Now.advice.c_str()));
+    }
 
     static void Open()
     {
@@ -49,10 +56,11 @@ namespace BoothMusic
                                                          : Source::Rekordbox;
         Pending = Active;
 #if PLATFORM_MAC || PLATFORM_WINDOWS
-        // Detect checks only known locations. Actual music files wait for consent.
-        Found = IslandLibrary::Detect(TCHAR_TO_UTF8(*ABoothDeck::LibraryHome()));
-#endif
+        // Detect checks known locations and XML files directly in Music. Audio files wait for consent.
+        Look(IslandLibrary::Detect(TCHAR_TO_UTF8(*ABoothDeck::LibraryHome())));
+#else
         Found.rekordbox |= bStudio;
+#endif
         if (!bPrevious && bAtTitle)
         {
             Open();
@@ -148,16 +156,20 @@ namespace BoothMusic
         const FString Home = ABoothDeck::LibraryHome();
         Async(EAsyncExecution::Thread, [Home] {
             const auto Path = IslandLibrary::FindXML(TCHAR_TO_UTF8(*Home));
+            const auto Now = IslandLibrary::Detect(TCHAR_TO_UTF8(*Home));
             if (IsEngineExitRequested() || FBoothCrate::bLeaving)
                 return;
-            AsyncTask(ENamedThreads::GameThread, [Path] {
+            AsyncTask(ENamedThreads::GameThread, [Path, Now] {
                 bIslandPicking = bFindingXML = false;
                 if (IsEngineExitRequested() || FBoothCrate::bLeaving)
                     return;
+                Look(Now);
                 if (Path.empty())
                 {
                     // Never reconnect an old library in place of a missing export.
                     Problem = TEXT("No XML found. Save it in Music or choose it manually.");
+                    if (!Advice.IsEmpty())
+                        Problem = FString(TEXT("No XML found. ")) + Advice;
                     Focus = 0;
                     bTrackMouse = false;
                     return;
@@ -198,7 +210,7 @@ namespace BoothMusic
             }
             Pending = Source::Rekordbox;
             bManual = false;
-            FBoothCrate::Refresh();
+            FBoothCrate::Refresh(FString(), !HasSavedRekordbox());
             return;
         }
 #if PLATFORM_MAC
@@ -218,7 +230,7 @@ namespace BoothMusic
         }
         Pending = SourceAt(Row);
         bManual = false;
-        FBoothCrate::Refresh();
+        FBoothCrate::Refresh(FString(), Pending == Source::Local);
     }
 }
 
@@ -227,7 +239,12 @@ void FBoothCrate::Connect()
     if (Checking() || bIslandScanning)
         return;
     if (BoothMusic::bVisible)
+    {
         BoothMusic::Back();
-    else
-        BoothMusic::Open();
+        return;
+    }
+#if PLATFORM_MAC || PLATFORM_WINDOWS
+    BoothMusic::Look(IslandLibrary::Detect(TCHAR_TO_UTF8(*ABoothDeck::LibraryHome())));
+#endif
+    BoothMusic::Open();
 }

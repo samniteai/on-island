@@ -863,8 +863,13 @@ void ASmokeCannon::BeginPlay()
 {
     Super::BeginPlay();
     const FName Venue(*UGameplayStatics::GetCurrentLevelName(this));
+    if (Venue == TEXT("Loft"))
+    {
+        SetActorTickEnabled(false);
+        return;
+    }
     const bool bHall = Venue == TEXT("Orrery"), bIslandCore = Venue == TEXT("IslandCore");
-    bAutoJet = bHall || bIslandCore || Venue == TEXT("Fugue") || Venue == TEXT("Wyrd") || Venue == TEXT("Loft");
+    bAutoJet = bHall || bIslandCore || Venue == TEXT("Fugue") || Venue == TEXT("Wyrd");
     // Front edge, lip height, rise and throw for the different stages.
     // A low roof needs a shorter roll-out.
     FBoothFrontBank& Bank = Cloud.Front;
@@ -882,8 +887,6 @@ void ASmokeCannon::BeginPlay()
         Bank = {128, 107, 377, 306, 1.f};
     else if (Venue == TEXT("Wyrd"))
         Bank = {125, 91, 293, 254, .88f};
-    else if (Venue == TEXT("Loft"))
-        Bank = {116, 98, 196, 230, .79f};
     // The engine supports 32 volumes per view by default. Use at most 22
     // and reuse every component. No lights or shadow maps are added.
     Plume.Reserve(Bank.Cells());
@@ -943,7 +946,7 @@ void ASmokeCannon::Blast(bool bDownbeat)
 {
     // A tap shortly before the drop must not lock out its burst. Treat
     // simultaneous taps and downbeats as one valve opening.
-    if (SinceFired < (bDownbeat ? .20f : BlastSeconds + .4f))
+    if (!Cards || SinceFired < (bDownbeat ? .20f : BlastSeconds + .4f))
         return;
     if (const ABoothShow* Show = ABoothShow::Get(this))
         if (!Show->bSmoke)

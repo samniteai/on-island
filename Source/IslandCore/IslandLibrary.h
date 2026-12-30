@@ -18,6 +18,7 @@ namespace IslandLibrary
         bool rekordbox = false;
         // A rekordbox installation can be present without an importable export.
         bool xml = false, analysis = false;
+        std::string linked, advice;
     };
 
     Detected Detect(const std::string& homeOverride);
@@ -38,7 +39,7 @@ namespace IslandLibrary
     // Run on a worker while the menu owns the pointer. Opening indexed audio can
     // present macOS Files & Folders prompts. An updated scan also arms Track().
     Result Scan(const std::string& directory, const std::string& homeOverride, const std::string& chosen,
-                Source source = Source::Rekordbox);
+                Source source = Source::Rekordbox, bool useDefaults = false);
     // Returns empty until this process has checked the song's read access.
     std::string Track(const std::string& directory, const std::string& id);
 // On Mac, keep the XML open panel file-only so Return enters a folder

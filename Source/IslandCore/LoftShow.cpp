@@ -8,15 +8,30 @@
 #include "Components/SkyLightComponent.h"
 #include "Components/SpotLightComponent.h"
 #include "Engine/PointLight.h"
+#include "Engine/StaticMesh.h"
+#include "Engine/StaticMeshActor.h"
 #include "EngineUtils.h"
 #include "Kismet/GameplayStatics.h"
 #include "Kismet/KismetMaterialLibrary.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/MaterialParameterCollection.h"
+#include "IslandCore.h"
 
 void ALoftShow::Hang()
 {
     ABoothShow::Hang();
+    bSmoke = false; // this room has no smoke jets
+    int32 Jets = 0;
+    for (TActorIterator<AStaticMeshActor> It(GetWorld()); It; ++It)
+    {
+        UStaticMeshComponent* C = It->GetStaticMeshComponent();
+        if (C && C->GetStaticMesh() && C->GetStaticMesh()->GetFName() == TEXT("CO2Jet"))
+        {
+            C->SetHiddenInGame(true);
+            ++Jets;
+        }
+    }
+    UE_LOG(LogBooth, Display, TEXT("Loft without smoke: %d jets taken down"), Jets);
     Rig = LoadObject<UMaterialParameterCollection>(nullptr, TEXT("/Game/Loft/Light/MPC_Loft.MPC_Loft"));
     if (Beams)
         if (UMaterialInterface* Soft =

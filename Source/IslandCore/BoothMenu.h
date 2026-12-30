@@ -49,7 +49,7 @@ struct FBoothCrate
     static bool Checking();
     static FString Status;
     static void Connect();
-    static void Refresh(FString Choice = FString()); // asks the exporter for a fresh copy, in the background
+    static void Refresh(FString Choice = FString(), bool bUseDefaults = false);
     static std::atomic<bool> bLeaving; // the game is closing: stop whatever is still running
     static bool Export(const FString& Id,
                        const FString& CheckedSession); // turns one song into something the game can play. Slow:

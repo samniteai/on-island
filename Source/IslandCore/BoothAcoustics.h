@@ -43,7 +43,7 @@ struct FBoothAcoustics
         case 3:
             return {168.f, .48f, .82f, 1.f}; // ROOM FOUR, short and dry
         case 4:
-            return {168.f, .80f, 1.95f, 1.f}; // RoomFive
+            return {168.f, .70f, 1.80f, 1.f}; // RoomFive
         case 5:
             return {168.f, .68f, 1.04f, 0.f, true}; // ROOM SIX, enclosed Terrace with a low roof
         case 6:

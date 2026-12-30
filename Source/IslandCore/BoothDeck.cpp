@@ -1,4 +1,7 @@
 #include "BoothDeck.h"
+#if PLATFORM_MAC
+#include "IslandAudio.h"
+#endif
 #include "BoothHear.h"
 #include "BoothLag.h"
 #include "BoothFx.h"
@@ -26,6 +29,16 @@ static TAutoConsoleVariable<int32> OpeningOn(
     TEXT("Booth.Opening"), 1,
     TEXT("1: the game opens with its own song (Content/Data/theme/opening.txt). 0: with the one in start.txt"));
 static bool GBoothOpeningPlayed = false; // game thread, once per play session
+#if PLATFORM_MAC
+namespace
+{
+    struct FDeckWorkers
+    {
+        IslandAudio::FLoadQueue Side[UBoothAudio::Decks];
+    };
+    TMap<TWeakObjectPtr<ABoothDeck>, TSharedPtr<FDeckWorkers, ESPMode::ThreadSafe>> GDeckWorkers;
+}
+#endif
 
 bool UBoothAudio::Init(int32& SampleRate)
 {
@@ -42,6 +55,28 @@ bool UBoothAudio::Init(int32& SampleRate)
     LobbyMix = FlightLanding.load() == InLobby ? 1.f : 0.f;
     return true;
 }
+struct FBusEase
+{
+    static constexpr float Push = -6.7f, Back = 4.5f;
+    static constexpr float Ride = .75f, Roof = 1.84f, Weight = 3.8f;
+    static constexpr float Lows = .6f, Note = 1.1f;
+    static constexpr float Scoop = .75f, Top = 1.35f;
+    static void Run(FBoothDrumBusSettings& Is)
+    {
+        Is.Output += Push;
+        Is.Level += Back;
+        Is.Ride = Ride;
+        Is.Weight = Weight;
+        Is.LowRoof *= Roof;
+        Is.Scoop *= Scoop;
+        Is.Damp = FMath::Min(20000.f, Is.Damp * Top);
+        if (Is.Boom <= 37.f)
+        {
+            Is.Boom *= Lows;
+            Is.BoomDepth *= Note / Lows;
+        }
+    }
+};
 
 void UBoothAudio::ReadBus(const FString& File)
 {
@@ -64,6 +99,7 @@ void UBoothAudio::ReadBus(const FString& File)
         UE_LOG(LogBooth, Warning, TEXT("Drum bus: %s in %s, its built-in settings are used"),
                bThere ? TEXT("no settings") : TEXT("can't read the file"), *File);
     }
+    FBusEase::Run(Is);
     FScopeLock L(&Lock);
     Bus.Set(Is);
 }
@@ -495,7 +531,8 @@ void ABoothDeck::Guard()
     S.DynamicsProcessorType = ESubmixEffectDynamicsProcessorType::Limiter;
     S.PeakMode = ESubmixEffectDynamicsPeakMode::Peak;
     S.LinkMode = ESubmixEffectDynamicsChannelLinkMode::Peak;
-    S.ThresholdDb = -1.2f;
+    S.InputGainDb = 1.f;
+    S.ThresholdDb = -.5f;
     S.KneeBandwidthDb = 0;
     S.LookAheadMsec = 1;
     S.AttackTimeMsec = .1f;
@@ -507,6 +544,16 @@ void ABoothDeck::Guard()
 
 void ABoothDeck::EndPlay(const EEndPlayReason::Type Why)
 {
+#if PLATFORM_MAC
+    if (auto* Workers = GDeckWorkers.Find(this))
+    {
+        for (auto& Side : (*Workers)->Side)
+            Side.Cancel();
+        GDeckWorkers.Remove(this);
+        for (int32& Ticket : LoadTicket)
+            ++Ticket;
+    }
+#endif
     if (Why == EEndPlayReason::Quit || Why == EEndPlayReason::EndPlayInEditor)
     {
         GBoothOpeningPlayed = false;
@@ -533,12 +580,15 @@ static bool HasSound(const FString& Json)
     F->Serialize(Head, 4);
     return !FMemory::Memcmp(Head, "RIFF", 4);
 }
+static float GFloor = 1.f;
 
 void ABoothDeck::BeginPlay()
 {
     Super::BeginPlay();
     Guard();
-    Audio->Acoustics = FBoothAcoustics::Venue(FBoothVenues::Here(this));
+    const int32 Club = FBoothVenues::Here(this);
+    Audio->Acoustics = FBoothAcoustics::Venue(Club);
+    GFloor = Club == 4 ? Audio->Acoustics.Wet / .80f : 1.f;
     Audio->ReadBus(ShipDir() / TEXT("sound/drumbus.txt"));
     Audio->Clocked = GetWorld()->GetAudioDeviceRaw();
     TArray<FString> Own;
@@ -644,50 +694,65 @@ void ABoothDeck::LoadSong(const FString& Id, float StartAt, int32 D, bool bGo)
     Asked[D] = FPlatformTime::Seconds();
     const auto& Library = FBoothCrate::Get();
     const FString Session = Library.ById.Contains(Id) && !FBoothCrate::Checking() ? Library.Session : FString();
-    Async(
-        EAsyncExecution::Thread, [Weak = TWeakObjectPtr<ABoothDeck>(this), Path, Ticket, StartAt, D, bGo, Session] {
-            FString Error;
-            const FString Bare = FPaths::GetBaseFilename(Path);
-            // A missing or malformed theme must never trigger an export from a player's library.
-            const bool bHere = ABoothDeck::IsOpeningFile(Path) ||
-                               (IFileManager::Get().FileExists(*Path) &&
-                                (IFileManager::Get().FileExists(*(ABoothDeck::CacheDir() / Bare + TEXT(".wav"))) ||
-                                 IFileManager::Get().FileExists(*FPaths::ChangeExtension(Path, TEXT("wav")))));
-            TSharedPtr<FBoothSong> S;
-            if (bHere || ABoothDeck::MakerRoot().IsEmpty() || FBoothCrate::Export(Bare, Session))
-                S = FBoothSong::Load(Path, Error);
-            else
-                Error = TEXT("song unavailable in this session");
-            AsyncTask(ENamedThreads::GameThread, [Weak, S, Error, Bare, Ticket, StartAt, D, bGo] {
-                ABoothDeck* B = Weak.Get();
-                if (!B || Ticket != B->LoadTicket[D])
-                    return;
-                if (!S)
+    auto Work = [Weak = TWeakObjectPtr<ABoothDeck>(this), Path, Ticket, StartAt, D, bGo, Session] {
+#if PLATFORM_MAC
+        if (IslandAudio::FLoadQueue::Cancelled() || IsEngineExitRequested())
+            return;
+#endif
+        FString Error;
+        const FString Bare = FPaths::GetBaseFilename(Path);
+        const bool bHere = ABoothDeck::IsOpeningFile(Path) ||
+                           (IFileManager::Get().FileExists(*Path) &&
+                            (IFileManager::Get().FileExists(*(ABoothDeck::CacheDir() / Bare + TEXT(".wav"))) ||
+                             IFileManager::Get().FileExists(*FPaths::ChangeExtension(Path, TEXT("wav")))));
+        TSharedPtr<FBoothSong> S;
+        if (bHere || ABoothDeck::MakerRoot().IsEmpty() || FBoothCrate::Export(Bare, Session))
+            S = FBoothSong::Load(Path, Error);
+        else
+            Error = TEXT("song unavailable in this session");
+#if PLATFORM_MAC
+        if (IslandAudio::FLoadQueue::Cancelled() || IsEngineExitRequested())
+            return;
+#endif
+        AsyncTask(ENamedThreads::GameThread, [Weak, S, Error, Bare, Ticket, StartAt, D, bGo] {
+            ABoothDeck* B = Weak.Get();
+            if (!B || Ticket != B->LoadTicket[D])
+                return;
+            if (!S)
+            {
+                UE_LOG(LogBooth, Error, TEXT("Song didn't load: %s"), *Error);
+                B->Asked[D] = 0;
+                if (B->bOpening && !B->Song)
                 {
-                    UE_LOG(LogBooth, Error, TEXT("Song didn't load: %s"), *Error);
-                    B->Asked[D] = 0;
-                    if (B->bOpening && !B->Song)
-                    {
-                        B->bOpening = false;
-                        B->FirstSong.Reset();
-                        B->FirstSongStart = 0;
-                        B->StartFirst();
-                        return;
-                    }
-                    ABoothHud::Tell(TEXT("That song wouldn't open. Is its drive plugged in?"));
-                    if (B->Wanted == Bare)
-                    {
-                        if (B->Line.Num() && B->Line[0].Id == Bare)
-                            B->Line.RemoveAt(0);
-                        B->Wanted.Reset();
-                        B->bPicked = B->bReturn = B->bHop = false;
-                    }
-                    B->NotBefore = FPlatformTime::Seconds() + FMath::Min(20, 1 << FMath::Min(++B->Fails, 5));
+                    B->bOpening = false;
+                    B->FirstSong.Reset();
+                    B->FirstSongStart = 0;
+                    B->StartFirst();
                     return;
                 }
-                B->Put(S, Ticket, StartAt, D, bGo);
-            });
+                ABoothHud::Tell(TEXT("That song wouldn't open. Is its drive plugged in?"));
+                if (B->Wanted == Bare)
+                {
+                    if (B->Line.Num() && B->Line[0].Id == Bare)
+                        B->Line.RemoveAt(0);
+                    B->Wanted.Reset();
+                    B->bPicked = B->bReturn = B->bHop = false;
+                }
+                B->NotBefore = FPlatformTime::Seconds() + FMath::Min(20, 1 << FMath::Min(++B->Fails, 5));
+                return;
+            }
+            B->Put(S, Ticket, StartAt, D, bGo);
         });
+    };
+#if PLATFORM_MAC
+    auto& Workers = GDeckWorkers.FindOrAdd(this);
+    if (!Workers)
+        Workers = MakeShared<FDeckWorkers, ESPMode::ThreadSafe>();
+    if (Workers->Side[D].Submit(MoveTemp(Work)))
+        Async(EAsyncExecution::Thread, [Workers, D] { Workers->Side[D].Drain(); });
+#else
+    Async(EAsyncExecution::Thread, MoveTemp(Work));
+#endif
 }
 
 void ABoothDeck::Put(TSharedPtr<FBoothSong> S, int32 Ticket, double StartAt, int32 D,
@@ -1790,7 +1855,7 @@ void ABoothDeck::Around(float Dt)
         // Crowd and ambient sounds stay spatial as the drone passes the booth.
         FBoothRoom::Around =
             bFlying ? (1.f - Audio->Outside.load()) * FMath::Min(1.f, Audio->Acoustics.FlightWet(Landing) / .80f)
-                    : (bInside ? Audio->Acoustics.Wet / .80f : FMath::SmoothStep(0.f, 205.f, Off));
+                    : (bInside ? Audio->Acoustics.Wet / .80f : FMath::SmoothStep(0.f, 205.f, Off) * GFloor);
         FBooth8D::Yaw = FMath::DegreesToRadians(R.Yaw);
         FBooth8D::Pitch = FMath::DegreesToRadians(R.Pitch);
         FBooth8D::Roll = FMath::DegreesToRadians(R.Roll);

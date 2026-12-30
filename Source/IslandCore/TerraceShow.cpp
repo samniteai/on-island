@@ -1,13 +1,90 @@
 #include "TerraceShow.h"
 #include "BoothOptics.h"
 #include "Camera/PlayerCameraManager.h"
+#include "IslandCore.h"
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Components/SkyLightComponent.h"
 #include "Components/SpotLightComponent.h"
+#include "Components/StaticMeshComponent.h"
+#include "Engine/GameViewportClient.h"
+#include "Engine/StaticMeshActor.h"
+#include "Engine/Texture2D.h"
+#include "EngineUtils.h"
 #include "Kismet/GameplayStatics.h"
 #include "Kismet/KismetMaterialLibrary.h"
 #include "Materials/MaterialParameterCollection.h"
+#include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/MaterialInterface.h"
+#include "HillsideNight.h"
+namespace
+{
+    FLinearColor Shade(const float (&C)[3])
+    {
+        return FLinearColor(C[0], C[1], C[2]);
+    }
+    UTexture2D* PaintNight(float Size)
+    {
+        if (!GPixelFormats[PF_BC6H].Supported)
+            return nullptr;
+        UTexture2D* T = UTexture2D::CreateTransient(HillsideNight::Wide, HillsideNight::High, PF_BC6H);
+        if (!T)
+            return nullptr;
+        T->SRGB = false;
+        T->Filter = TF_Bilinear;
+        T->AddressX = TA_Wrap;
+        T->AddressY = TA_Clamp;
+        T->NeverStream = true;
+        FByteBulkData& Bulk = T->GetPlatformData()->Mips[0].BulkData;
+        HillsideNight::Paint(static_cast<uint8*>(Bulk.Lock(LOCK_READ_WRITE)), Size);
+        Bulk.Unlock();
+        T->UpdateResource();
+        return T;
+    }
+    void Nightfall(UWorld* World)
+    {
+        const double Began = FPlatformTime::Seconds();
+        FVector2D Window(0., 0.);
+        if (const UGameViewportClient* View = World->GetGameViewport())
+            View->GetViewportSize(Window);
+        const float Size = Window.X > 1. ? FMath::Clamp(HillsideNight::Steady * 88.f / (.6f * float(Window.X)),
+                                                        HillsideNight::Point, .07f)
+                                         : HillsideNight::Point;
+        UTexture2D* Night = nullptr;
+        int32 Domes = 0, Hills = 0;
+        for (TActorIterator<AStaticMeshActor> It(World); It; ++It)
+        {
+            UStaticMeshComponent* Mesh = It->GetStaticMeshComponent();
+            if (!Mesh)
+                continue;
+            const int32 Sky = Mesh->GetMaterialIndex(TEXT("WyrdSky"));
+            const int32 Far = Mesh->GetMaterialIndex(TEXT("HillsideHills"));
+            if (UMaterialInstanceDynamic* Dome =
+                    Sky != INDEX_NONE ? Mesh->CreateDynamicMaterialInstance(Sky) : nullptr)
+            {
+                if (!Night)
+                    Night = PaintNight(Size);
+                if (Night)
+                    Dome->SetTextureParameterValue(TEXT("Sky"), Night);
+                Dome->SetVectorParameterValue(TEXT("Tint"),
+                                              Night ? FLinearColor::White : FLinearColor(.36f, .38f, .44f));
+                Dome->SetScalarParameterValue(TEXT("Brightness"), 1.f);
+                Dome->SetScalarParameterValue(TEXT("Turn"), 0.f);
+                ++Domes;
+            }
+            if (UMaterialInstanceDynamic* Slope =
+                    Far != INDEX_NONE ? Mesh->CreateDynamicMaterialInstance(Far) : nullptr)
+            {
+                Slope->SetVectorParameterValue(TEXT("Color"), Shade(HillsideNight::Hills));
+                Slope->SetVectorParameterValue(TEXT("Glow"), FLinearColor::Black);
+                ++Hills;
+            }
+        }
+        UE_LOG(LogBooth, Display,
+               TEXT("Hillside night: domes=%d hills=%d painted=%d stars=%d size=%.3f window=%.0f ms=%.0f"), Domes,
+               Hills, Night ? 1 : 0, HillsideNight::Stars, Size, Window.X,
+               1000. * (FPlatformTime::Seconds() - Began));
+    }
+}
 
 void ATerraceShow::Hang()
 {
@@ -28,6 +105,8 @@ void ATerraceShow::Hang()
 #include "BoothHillsideRig.inl"
     }
     ABoothShow::Hang();
+    if (!bPoolCourt)
+        Nightfall(GetWorld());
     if (Beams)
         if (auto* Soft = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Fugue/M_FugueBeam.M_FugueBeam")))
             Beams->SetMaterial(0, Soft);
@@ -86,9 +165,10 @@ void ATerraceShow::MoveLamps(float Dt)
     RoomColor = Air * (Energy * .56f) + FLinearColor(1, .89f, .76f) * (.19f * White);
     if (Fill)
     {
-        const FLinearColor Day = Pool ? FLinearColor(.59f, .67f, 1.f) : FLinearColor(.46f, .48f, .84f);
+        const FLinearColor Day = Pool ? FLinearColor(.59f, .67f, 1.f) : Shade(HillsideNight::Ambient);
         Fill->SetLightColor(FMath::Lerp(Day, Air, .18f * Energy));
-        Fill->SetIntensity(FillBase * FillPower * (.85f + .34f * Energy + .26f * White));
+        Fill->SetIntensity(FillBase * FillPower * (.85f + .34f * Energy + .26f * White) *
+                           (Pool ? 1.f : HillsideNight::AmbientPower));
         Fill->SetVolumetricScatteringIntensity(.10f);
     }
     if (Board)

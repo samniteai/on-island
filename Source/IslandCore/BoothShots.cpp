@@ -941,7 +941,7 @@ void ABoothHud::DrawHUD()
                 : FBoothCrate::Get().bReady ? TEXT("TAB  Browse     RETURN  Queue a song     TAB then N  Mix next")
                 : FBoothCrate::Status.Contains(TEXT("FINDING SONGS"))
                     ? TEXT("Finding songs. Press TAB to browse when ready.")
-                    : TEXT("Playing the included track. On the start screen, select Change Music.");
+                    : TEXT("Playing the included track. Use Change Music on the start screen.");
             NoteFor = 8.f;
         }
     }

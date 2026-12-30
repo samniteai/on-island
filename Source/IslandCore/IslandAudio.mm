@@ -39,7 +39,7 @@ struct FSection {
 
 // Same third-order Butterworth filters and three peak scales as
 
-void Columns(const std::vector<int16_t>& Stereo, std::vector<uint8_t>& Wave) {
+void Columns(const int16_t* Stereo, size_t Samples, std::vector<uint8_t>& Wave) {
     FSection Low[] = {{2.8114883314746995e-6, 5.622976662949399e-6, 2.8114883314746995e-6, -.9719032383779096, 0},
                       {1, 1, 0, -1.9711083453750331, .97190886135457266}};
     FSection Mid[] = {
@@ -50,12 +50,16 @@ void Columns(const std::vector<int16_t>& Stereo, std::vector<uint8_t>& Wave) {
         {.29451171721507524, .58902343443015048, .29451171721507524, .94281313488258411, .4850993361795245},
         {1, 0, -1, -.4115916540242549, -.21516392567316642},
         {1, -2, 1, -1.6953437284563657, .77068649836005376}};
-    const size_t Count = std::max<size_t>(1, Stereo.size() / (2 * FramesPerColumn));
+    const size_t Count = std::max<size_t>(1, Samples / (2 * FramesPerColumn));
     Wave.resize(Count * 3);
     for (size_t C = 0, I = 0; C < Count; ++C) {
+        if ((C & 63) == 0 && FLoadQueue::Cancelled()) {
+            Wave.clear();
+            return;
+        }
         double Bass = 0, Body = 0, Air = 0;
         // Fold a partial final column into the preceding one as in reduceat.
-        const size_t End = C + 1 == Count ? Stereo.size() : 2 * (C + 1) * FramesPerColumn;
+        const size_t End = C + 1 == Count ? Samples : 2 * (C + 1) * FramesPerColumn;
         for (; I < End; I += 2) {
             const double Mono = (Stereo[I] + Stereo[I + 1]) / 65536.0;
             Bass = std::max(Bass, std::abs(Low[1].Filter(Low[0].Filter(Mono))));
@@ -68,8 +72,8 @@ void Columns(const std::vector<int16_t>& Stereo, std::vector<uint8_t>& Wave) {
     }
 }
 
-bool Read(const char* Path, std::vector<int16_t>& PCM) {
-    if (!Path || Path[0] != '/' || Path[1] == '/')
+bool Read(const char* Path, void* Song, FAppendPCM Append, std::vector<uint8_t>& Wave) {
+    if (!Path || Path[0] != '/' || Path[1] == '/' || !Song || !Append)
         return false;
     NSString* Name = [NSString stringWithUTF8String:Path];
     if (!Name)
@@ -91,13 +95,15 @@ bool Read(const char* Path, std::vector<int16_t>& PCM) {
         Source.mChannelsPerFrame > 8)
         return false;
     SInt64 Frames = 0;
+    size_t Capacity = 0, Used = 0;
+    const int16_t* PCM = nullptr;
     Size = sizeof(Frames);
     if (ExtAudioFileGetProperty(Reader.File, kExtAudioFileProperty_FileLengthFrames, &Size, &Frames) == noErr &&
         Frames > 0) {
         const double Seconds = double(Frames) / Source.mSampleRate;
         if (Seconds > MaxSeconds + 1.)
             return false;
-        PCM.reserve(std::min(MaxSamples, (size_t(std::ceil(Seconds * Rate)) + Chunk) * 2));
+        Capacity = std::min(MaxSamples, (size_t(std::ceil(Seconds * Rate)) + Chunk) * 2);
     }
     AudioStreamBasicDescription Out{};
     Out.mFormatID = kAudioFormatLinearPCM;
@@ -112,6 +118,8 @@ bool Read(const char* Path, std::vector<int16_t>& PCM) {
 
     int16_t Buffer[2 * Chunk];
     for (;;) {
+        if (FLoadQueue::Cancelled())
+            return false;
         UInt32 N = Chunk;
         AudioBufferList List{};
         List.mNumberBuffers = 1;
@@ -122,34 +130,34 @@ bool Read(const char* Path, std::vector<int16_t>& PCM) {
             // A file can be moved, replaced or edited while the queue is
             // loading. Never publish a partial or mixed-version decode.
             struct stat End{};
-            return !PCM.empty() && !lstat(Path, &End) && End.st_dev == Info.st_dev && End.st_ino == Info.st_ino &&
-                   End.st_size == Info.st_size && End.st_mtimespec.tv_sec == Info.st_mtimespec.tv_sec &&
-                   End.st_mtimespec.tv_nsec == Info.st_mtimespec.tv_nsec;
+            if (!Used || lstat(Path, &End) || End.st_dev != Info.st_dev || End.st_ino != Info.st_ino ||
+                End.st_size != Info.st_size || End.st_mtimespec.tv_sec != Info.st_mtimespec.tv_sec ||
+                End.st_mtimespec.tv_nsec != Info.st_mtimespec.tv_nsec)
+                return false;
+            Columns(PCM, Used, Wave);
+            return !Wave.empty();
         }
-        if (List.mBuffers[0].mDataByteSize < N * 4 || PCM.size() > MaxSamples - 2 * N)
+        if (List.mBuffers[0].mDataByteSize < N * 4 || Used > MaxSamples - 2 * N)
             return false;
         // Some containers give no reliable frame count. Bound growth even
         // for those files and reject long songs instead of truncating them.
-        if (PCM.size() + 2 * N > PCM.capacity())
-            PCM.reserve(std::min(MaxSamples, std::max(PCM.size() + 2 * N, PCM.capacity() * 2)));
-        PCM.insert(PCM.end(), Buffer, Buffer + 2 * N);
+        Used += 2 * N;
+        if (Used > Capacity)
+            Capacity = std::min(MaxSamples, std::max(Used, Capacity * 2));
+        PCM = Append(Song, Buffer, 2 * N, Capacity);
+        if (!PCM)
+            return false;
     }
 }
 }
 
-bool Decode(const char* Utf8File, std::vector<int16_t>& Stereo, std::vector<uint8_t>& Wave) {
-    Stereo.clear();
+bool DecodeInto(const char* Utf8File, void* Song, FAppendPCM Append, std::vector<uint8_t>& Wave) {
     Wave.clear();
     @autoreleasepool {
 #if defined(__cpp_exceptions)
         try {
 #endif
-            std::vector<int16_t> PCM;
-            if (!Read(Utf8File, PCM))
-                return false;
-            Columns(PCM, Wave);
-            Stereo.swap(PCM);
-            return true;
+            return Read(Utf8File, Song, Append, Wave);
 #if defined(__cpp_exceptions)
         } catch (...) {
             Wave.clear();
@@ -157,5 +165,18 @@ bool Decode(const char* Utf8File, std::vector<int16_t>& Stereo, std::vector<uint
         }
 #endif
     }
+}
+bool Decode(const char* Utf8File, std::vector<int16_t>& Stereo, std::vector<uint8_t>& Wave) {
+    Stereo.clear();
+    const auto Append = [](void* Out, const int16_t* Samples, size_t Count, size_t Reserve) -> const int16_t* {
+        auto& PCM = *static_cast<std::vector<int16_t>*>(Out);
+        PCM.reserve(Reserve);
+        PCM.insert(PCM.end(), Samples, Samples + Count);
+        return PCM.data();
+    };
+    if (DecodeInto(Utf8File, &Stereo, Append, Wave))
+        return true;
+    Stereo.clear();
+    return false;
 }
 }

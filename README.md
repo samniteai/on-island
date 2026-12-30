@@ -4,7 +4,7 @@
 
 On Island is a first-person DJ simulator with seven rooms. Load a track, step behind the decks and watch the lights and crowd respond to your mix. The game analyzes music you supply. It doesn’t generate music.
 
-This **source snapshot of the Mac beta** includes the C++ and Objective-C++ game systems and both sets of trained inference weights. You can run the lighting example on macOS or Linux and test the music importer on macOS. The playable game requires additional content outside this repository.
+This **source snapshot of the Mac beta** matches version 0.2.9, apart from the substitutions listed under [Integrating the gameplay module](#integrating-the-gameplay-module). It includes the C++ and Objective-C++ game systems and both sets of trained inference weights. You can run the lighting example on macOS or Linux and test the music importer on macOS. The playable game requires additional content outside this repository.
 
 ## Try the lights in a terminal
 
@@ -54,13 +54,15 @@ The checks compare all eight rows with the example and test playback speed, redu
 
 The [music menu](Source/IslandCore/BoothMusic.inl) checks known rekordbox locations at startup. A saved library choice can trigger a fresh scan. Selecting the included track skips that scan and leaves the previous index on disk.
 
-**Find XML** looks for exports directly in Music, Downloads, Desktop, Documents and known rekordbox folders. You can also select an export or USB drive yourself. macOS may ask for access. The [importer](Source/IslandCore/IslandLibrary.mm) writes a local index that can contain file paths, track metadata, playlists and cue points. Keep that index and your exports out of bug reports.
+**Find XML** looks for rekordbox exports up to three folders deep in Music, Downloads, Desktop and Documents. It also checks known rekordbox folders, the top of your home folder, the Shared folder, iCloud Drive and connected drives. If the newest export is still in iCloud, it asks macOS to download it. macOS may ask for access. When you reconnect a library, the importer checks for a newer export in the places you’ve already been asked about.
+
+You can also select an export or USB drive yourself. The [importer](Source/IslandCore/IslandLibrary.mm) writes a local index that can contain file paths, track metadata, playlists and cue points. Keep that index and your exports out of bug reports.
 
 ## Integrating the gameplay module
 
 The module targets Unreal Engine 5.9 and uses its renderer internals. Integration requires a compatible engine installation, the dependencies in [IslandCore.Build.cs](Source/IslandCore/IslandCore.Build.cs) and your own content.
 
-The snapshot uses different room and guest identifiers, a silent snare sample and stand-ins for animation probes and hand positions. The development exporter is disabled.
+The snapshot uses different room and guest identifiers, a silent snare sample and stand-ins for animation probes, reach measurements and hand positions. The development exporter and the packaged app’s terms prompt are left out.
 
 No engine code, maps, meshes, animations, recordings, stems, training examples, installer or signing material is included. Virtual lighting output has not been verified on a physical rig.
 

@@ -7,6 +7,7 @@ struct FBoothRoll
 {
     bool bArmed = false, bPlaying = false, bKick = false;
     int Division = 4;
+    static constexpr float Range = 16.f;
     float Tuning[2] = {};
 
     float Pitch() const { return Tuning[bKick ? 1 : 0]; }
@@ -69,7 +70,7 @@ struct FBoothRoll
         Dt = Bound(Dt, 0.f, .1f);
         float& Tune = Tuning[bKick ? 1 : 0];
         const float Before = Tune;
-        Tune = Bound(Tune + PitchHand.Move(Dt) * 12.f, -12.f, 12.f);
+        Tune = Bound(Tune + PitchHand.Move(Dt) * 12.f, -Range, Range);
         return Before != Tune;
     }
 
@@ -113,7 +114,7 @@ struct FBoothRoll
         else if (Button == 6 || Button == 7)
         {
             PitchHand.Begin(Button == 6 ? -1 : 1);
-            Tune = Bound(Tune + PitchHand.Direction, -12.f, 12.f);
+            Tune = Bound(Tune + PitchHand.Direction, -Range, Range);
         }
         else if (Button == 8)
         {
