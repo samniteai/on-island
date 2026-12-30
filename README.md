@@ -6,7 +6,6 @@
 
 A first-person DJ simulator whose lights and crowd follow your mix.
 
-[![Source checks](https://github.com/samniteai/on-island/actions/workflows/checks.yml/badge.svg?branch=main)](https://github.com/samniteai/on-island/actions/workflows/checks.yml)
 [![Version 0.2.9](https://img.shields.io/badge/version-0.2.9-blue)](CHANGELOG.md)
 [![License: PolyForm Noncommercial 1.0.0](https://img.shields.io/badge/license-PolyForm%20Noncommercial%201.0.0-lightgrey)](LICENSE.md)
 
