@@ -1,6 +1,6 @@
 # Report a security concern
 
-Keep security reports out of public issues, pull requests and discussions. If **Security → Report a vulnerability** is available on this repository, use it to send a private report. Otherwise, ask the maintainer for a private contact method before sharing any details.
+Keep security reports out of public issues, pull requests and discussions. Use [Report a vulnerability](https://github.com/samniteai/on-island/security/advisories/new) to send a private report.
 
 ## What to include
 

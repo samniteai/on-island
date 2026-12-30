@@ -1,6 +1,6 @@
 # Contributing to On Island
 
-Start with the [code tour](README.md#follow-a-track-through-the-game) or trace a synthetic beat through the [lighting example](examples/README.md). For a security concern, follow the [private reporting guidance](SECURITY.md).
+Start with the [code tour](README.md#how-it-works) or trace a synthetic beat through the [lighting example](examples/README.md). For a security concern, follow the [private reporting guidance](SECURITY.md).
 
 ## Make a focused change
 
