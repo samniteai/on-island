@@ -342,6 +342,23 @@ public:
     void Turn(int32 D, FName What, float V);
     UFUNCTION(BlueprintPure, Category = "Booth")
     FString Report() const;
+    /** Loops snap to the beat. LoopBeats: so many beats from here; the same length again lets go, another one
+     * resizes. Reloop lets go, or jumps back into the last one. */
+    void LoopBeats(int32 D, float Beats);
+    void LoopIn(int32 D);
+    void LoopOut(int32 D);
+    void LoopScale(int32 D, float By);
+    void Reloop(int32 D);
+    float LoopLength(int32 D) const; // in beats, 0 if there is none running
+    FBoothLoop Loops[UBoothAudio::Decks]; // in seconds, for the picture
+    /** BEAT FX: one unit for both decks, sent to the ones you choose. */
+    void FxPick(int32 By); // the next effect, or the one before
+    void FxTime(int32 By); // more or fewer beats
+    void FxDepth(float V);
+    void FxSwitch(bool bCut = false); // on or off. bCut: off at once, without the tail
+    void FxSend(int32 D, bool bTo);
+    FString FxName() const;
+    bool bFx = false, bFxTo[UBoothAudio::Decks] = {true, true};
     void Touched(); // you are mixing now: the auto-mix keeps its hands off for good
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Booth")
     int32 Mode = 0; // 0: your songs, mixed for you. 1: you mix, on a controller
@@ -462,7 +479,11 @@ private:
     FSongMoment Moment;
     int32 LoadTicket[UBoothAudio::Decks] = {};
     double Asked[UBoothAudio::Decks] = {};
-    double Smooth[UBoothAudio::Decks] = {}, CueAt[UBoothAudio::Decks] = {};
+    double Smooth[UBoothAudio::Decks] = {}, CueAt[UBoothAudio::Decks] = {}, LoopMark[UBoothAudio::Decks] = {-1, -1};
+    void SetLoop(int32 D, double From, double To);
+    int32 FxKind = 0, FxBeat = 1;
+    float FxLevel = .5f;
+    void FxSet();
     bool bCueHeld[UBoothAudio::Decks] = {}, bHands = false, bPicked = false, bReturn = false, bHop = false,
          bHurry = false;
     double PressedAt = 0;

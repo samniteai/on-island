@@ -1,6 +1,7 @@
 """Run the portable lighting checks and the native importer tests where available."""
 
 import difflib
+import json
 import os
 from pathlib import Path
 import re
@@ -42,12 +43,35 @@ def check_example(actual):
     print("PASS all eight lighting rows match the example guide")
 
 
+def check_controllers():
+    """Every control in a map must be one the game knows, and no two may share a MIDI code."""
+    source = (ROOT / "Source" / "IslandCore" / "BoothMidi.cpp").read_text(encoding="utf-8")
+    turns = re.search(r"Turns = \{([^}]*)\}", source).group(1)
+    known = set(re.findall(r'Do == "(\w+)"', source)) | set(re.findall(r'"(\w+)"', turns))
+    for file in sorted((ROOT / "controllers").glob("*.json")):
+        layout = json.loads(file.read_text(encoding="utf-8"))
+        assert layout["name"] and layout["match"], f"{file.name} needs a name and a match"
+        codes = []
+        for control in layout["controls"]:
+            assert control["do"] in known, f"{file.name}: the game has no control called {control['do']}"
+            assert control["do"] != "loop" or control["beats"] > 0, f"{file.name}: a loop needs its beats"
+            codes += [tuple(control[key]) for key in ("midi", "fine") if key in control]
+        assert all(0x80 <= status <= 0xEF and 0 <= number <= 127 for status, number in codes), file.name
+        assert len(codes) == len(set(codes)), f"{file.name} uses a MIDI code twice"
+        print(f"PASS {file.name}, {len(codes)} MIDI codes")
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix="island-check-") as tmp:
         build = Path(tmp)
         check_example(compile_and_run(ROOT / "examples" / "cues.cpp", build))
         compile_and_run(ROOT / "tests" / "accents.cpp", build)
         print("PASS playback, reduced flashing and snare movement")
+        compile_and_run(ROOT / "tests" / "loops.cpp", build)
+        print("PASS loop length, beat snapping and the picture's clock")
+        compile_and_run(ROOT / "tests" / "fx.cpp", build)
+        print("PASS echo timing, tails, chops and level of the beat effects")
+    check_controllers()
 
     if sys.platform == "darwin":
         subprocess.run([sys.executable, "-IBu", ROOT / "tests" / "run.py"], check=True)

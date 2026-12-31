@@ -15,6 +15,7 @@ struct FMidiKnob
     float Turn = 1;
     bool bFine = false, bRelative = false;
     int32 Main = 0;
+    float Beats = 0; // how long a loop
 };
 
 UCLASS()
@@ -50,7 +51,7 @@ private:
         TArray<TArray<int32>> Hello, Bye;
         TArray<FString> Match;
         TMap<int32, FMidiKnob> Knobs;
-        int32 Lamp[2][2] = {};
+        int32 Lamp[2][2] = {}, FxLamp = 0;
     };
 
     TArray<FMap> Maps;
@@ -61,7 +62,7 @@ private:
     TObjectPtr<UMIDIDeviceOutputController> Out;
     TMap<int32, int32> High;
     double LastScan = -100, LastHeard = 0;
-    int8 Lit[2][2] = {{-1, -1}, {-1, -1}};
+    int8 Lit[2][2] = {{-1, -1}, {-1, -1}}, FxLit = -1;
     bool bFirst = true;
     void ReadMaps();
     void Act(const FMidiKnob& K, float V, int32 Raw);

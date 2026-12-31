@@ -46,6 +46,8 @@ bool UBoothAudio::Init(int32& SampleRate)
     Rate = SampleRate;
     Delay.SetNumZeroed(Rate * 2); // up to 1 s, stereo
     Room.Init(Rate, Acoustics.Decay, Acoustics.SkyScale, Acoustics.bLoft, TravelSky);
+    for (FBoothVoice& V : Deck)
+        V.Fx.Init(Rate);
     Final.Init(Rate);
     Bus.Init(Rate);
     Rolls.Init(Rate);
@@ -762,6 +764,8 @@ void ABoothDeck::Put(TSharedPtr<FBoothSong> S, int32 Ticket, double StartAt, int
     FBoothVoice& V = Audio->Deck[D];
     V.bRun = false;
     B->bSynced[D] = false;
+    B->Loops[D] = {};
+    B->LoopMark[D] = -1;
     B->On[D] = S;
     B->Audio->SetSong(S, D);
     double At = StartAt;
@@ -1157,10 +1161,20 @@ void ABoothDeck::Follow(float Dt)
     for (int32 D = 0; D < UBoothAudio::Decks; ++D)
     {
         const FBoothVoice& Q = Audio->Deck[D];
-        const double Real = Q.Heard, Adv = Q.bRun && !Q.bHand ? Dt * Q.Speed : 0, Off = Real - (Smooth[D] + Adv);
+        FBoothLoop& Round = Loops[D];
+        Round.bOn = Round.bOn && Q.Loop.bOn; // the sound lets go when you jump out of it
+        const double Real = Q.Heard, Adv = Q.bRun && !Q.bHand ? Dt * Q.Speed : 0,
+                     Off = Round.Near(Real - (Smooth[D] + Adv));
         Smooth[D] += Adv;
-        Smooth[D] =
-            FMath::Abs(Off) > .12 ? Real : Smooth[D] + Off * FMath::Min(1.f, Dt * (Q.bHand || !Q.bRun ? 30 : 4));
+        Smooth[D] += FMath::Abs(Off) > .12 ? Off : Off * FMath::Min(1.f, Dt * (Q.bHand || !Q.bRun ? 30 : 4));
+        if (const double Over = Q.bHand ? 0 : Round.Over(Smooth[D]); Over > 0)
+        {
+            Smooth[D] -= Over;
+            if (D == L)
+                Shift += float(Over / (Round.To - Round.From)) * LoopLength(D);
+        } // the song goes back, the room's beat count runs on
+        else if (D == L && !Round.bOn)
+            Shift = FMath::RoundToFloat(Shift); // after a loop of part of a beat
     }
     if (On[L])
         Song = On[L];
@@ -1511,6 +1525,140 @@ void ABoothDeck::SetCue(float Sec)
     Smooth[D] = To;
 }
 
+void ABoothDeck::SetLoop(int32 D, double From, double To) // in beats
+{
+    const FBoothSong& S = *On[D];
+    const double A = FBoothBlend::TimeAt(S, From), B = FBoothBlend::TimeAt(S, To);
+    if (A < 0 || B > S.Seconds || B - A < .05)
+        return;
+    FScopeLock Still(&Audio->Lock);
+    Loops[D] = {A, B, true};
+    Audio->Deck[D].Loop = {A * S.SampleRate, B * S.SampleRate, true};
+}
+
+void ABoothDeck::LoopBeats(int32 D, float Beats)
+{
+    D &= 1;
+    if (!On[D] || Beats <= 0)
+        return;
+    const float Now = LoopLength(D);
+    if (Now > 0 && FMath::Abs(Now - Beats) < .01f)
+    {
+        Reloop(D);
+        return;
+    }
+    const FBoothSong& S = *On[D];
+    const double From = Now > 0 ? FBoothBlend::BeatAt(S, Loops[D].From)
+                                : FBoothLoop::Snap(FBoothBlend::BeatAt(S, Audio->Deck[D].Heard), Beats);
+    SetLoop(D, From, From + Beats);
+}
+
+void ABoothDeck::LoopIn(int32 D)
+{
+    D &= 1;
+    if (!On[D])
+        return;
+    if (LoopLength(D) > 0)
+        Reloop(D); // a new one starts here, so let go of the old one
+    LoopMark[D] = FBoothLoop::Snap(FBoothBlend::BeatAt(*On[D], Audio->Deck[D].Heard), 1);
+}
+
+void ABoothDeck::LoopOut(int32 D)
+{
+    D &= 1;
+    if (!On[D] || LoopMark[D] < 0 || LoopLength(D) > 0)
+        return;
+    const double To = FBoothLoop::Snap(FBoothBlend::BeatAt(*On[D], Audio->Deck[D].Heard), 1);
+    if (To > LoopMark[D])
+        SetLoop(D, LoopMark[D], To);
+}
+
+void ABoothDeck::LoopScale(int32 D, float By)
+{
+    D &= 1;
+    const float Long = LoopLength(D) * By;
+    if (Long < .24f || Long > 64.1f)
+        return;
+    const double From = FBoothBlend::BeatAt(*On[D], Loops[D].From);
+    SetLoop(D, From, From + Long);
+}
+
+void ABoothDeck::Reloop(int32 D)
+{
+    D &= 1;
+    if (!On[D] || !Loops[D].Any())
+        return;
+    const bool bOn = LoopLength(D) <= 0;
+    FScopeLock Still(&Audio->Lock);
+    if (bOn)
+        Audio->SeekTo(Loops[D].From, D);
+    Audio->Deck[D].Loop.bOn = Loops[D].bOn = bOn;
+}
+
+float ABoothDeck::LoopLength(int32 D) const
+{
+    D &= 1;
+    return On[D] && Loops[D].bOn && Loops[D].Any()
+               ? float(FBoothBlend::BeatAt(*On[D], Loops[D].To) - FBoothBlend::BeatAt(*On[D], Loops[D].From))
+               : 0.f;
+}
+
+static constexpr float GFxBeats[] = {.25f, .5f, .75f, 1.f, 2.f, 4.f};
+
+void ABoothDeck::FxSet()
+{
+    for (int32 D = 0; D < UBoothAudio::Decks; ++D)
+    {
+        FBoothBeatFx& X = Audio->Deck[D].Fx;
+        X.Kind = FxKind;
+        X.Beats = GFxBeats[FxBeat];
+        X.Depth = FxLevel;
+        X.bOn = bFx && bFxTo[D];
+    }
+}
+
+void ABoothDeck::FxPick(int32 By)
+{
+    FxKind = (FxKind + By + FBoothBeatFx::Kinds) % FBoothBeatFx::Kinds;
+    FxSet();
+    ABoothHud::Tell(TEXT("Beat FX: ") + FxName());
+}
+
+void ABoothDeck::FxTime(int32 By)
+{
+    FxBeat = FMath::Clamp(FxBeat + By, 0, int32(UE_ARRAY_COUNT(GFxBeats)) - 1);
+    FxSet();
+    ABoothHud::Tell(TEXT("Beat FX: ") + FxName());
+}
+
+void ABoothDeck::FxDepth(float V)
+{
+    FxLevel = FMath::Clamp(V, 0.f, 1.f);
+    FxSet();
+}
+
+void ABoothDeck::FxSwitch(bool bCut)
+{
+    bFx = !bFx && !bCut;
+    FxSet();
+    if (bCut)
+        for (FBoothVoice& V : Audio->Deck)
+            V.Fx.bCut = V.Fx.Busy();
+}
+
+void ABoothDeck::FxSend(int32 D, bool bTo)
+{
+    bFxTo[D & 1] = bTo;
+    FxSet();
+}
+
+FString ABoothDeck::FxName() const
+{
+    static const TCHAR* Names[] = {TEXT("ECHO"), TEXT("REVERB"), TEXT("FLANGER"), TEXT("TRANS")};
+    static const TCHAR* Beats[] = {TEXT(" 1/4"), TEXT(" 1/2"), TEXT(" 3/4"), TEXT(" 1"), TEXT(" 2"), TEXT(" 4")};
+    return FString(Names[FxKind]) + (FxKind == FBoothBeatFx::Reverb ? TEXT("") : Beats[FxBeat]);
+}
+
 void ABoothDeck::Touched()
 {
     if (Mode != 1 || bHands)
@@ -1536,9 +1684,15 @@ void ABoothDeck::LetGo() // the controller is gone: the club mixes for itself ag
     if (!bHands)
         return;
     bHands = false;
+    bFx = false;
+    FxSet();
     const int32 L = Audio->Lead;
     for (int32 D = 0; D < UBoothAudio::Decks; ++D)
     {
+        {
+            FScopeLock Still(&Audio->Lock);
+            Audio->Deck[D].Loop.bOn = Loops[D].bOn = false;
+        }
         Audio->Deck[D].bHand = false;
         Audio->Deck[D].Bend = 0;
         bCueHeld[D] = false;

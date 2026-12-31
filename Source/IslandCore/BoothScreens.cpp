@@ -800,6 +800,12 @@ void ABoothScreens::Strip(FCanvas* C, int32 D, float X0, float Y0, float W, floa
     FTris T;
     T.T.Reserve(Bars * 10 + 128);
     T.Box(X0, Y0, W, H, FLinearColor(.0035f, .0035f, .0045f, .47f));
+    if (const FBoothLoop& Q = B->Loops[D]; Q.bOn && Q.Any())
+    {
+        const float A = FMath::Clamp(Play + float(Q.From - Now) * PerSec, 0.f, W),
+                    Z = FMath::Clamp(Play + float(Q.To - Now) * PerSec, 0.f, W);
+        T.Box(X0 + A, Y0, Z - A, H, FLinearColor(.95f, .55f, .12f, .22f));
+    } // the loop you are in
     for (int32 I = 0; I < Bars; ++I)
     {
         const float X = I * Px;
