@@ -21,6 +21,7 @@ This repository holds the source of the Mac beta, version 0.2.9: the C++ and Obj
 - [Running the tests](#running-the-tests)
 - [How it works](#how-it-works)
 - [Your music and files](#your-music-and-files)
+- [DJ controllers](#dj-controllers)
 - [Building in Unreal Engine](#building-in-unreal-engine)
 - [Contributing](#contributing)
 - [License](#license)
@@ -57,7 +58,7 @@ You need Python 3.7 or newer and a C++17 compiler. On macOS, the importer tests 
 python3 -IBu tests/check.py
 ```
 
-This compares the example with its documented output and tests playback speed, reduced flashing and snare movement. On macOS it also runs the importer against temporary folders, silent audio and synthetic metadata. To run only those, use `python3 -IBu tests/run.py`.
+This compares the example with its documented output and tests playback speed, reduced flashing, snare movement, loops, beat effects and controller maps. On macOS it also runs the importer against temporary folders, silent audio and synthetic metadata. To run only those, use `python3 -IBu tests/run.py`.
 
 ## How it works
 
@@ -70,13 +71,15 @@ A track passes through these parts in order.
 | [Structure](Source/IslandCore/BoothArc.h) | Estimates kick and bass activity over the beat grid and groups beats into sections. |
 | [Patterns](Source/IslandCore/BoothPattern.h) | Finds repeating phrases and individual attacks in a mixed track. Both analysis headers carry their weights inline. |
 | [Decks](Source/IslandCore/BoothDeck.cpp) | Connects playback, effects, mixing and monitoring. |
+| [Controllers](Source/IslandCore/BoothMidi.cpp) | Reads a DJ controller over MIDI. Each model has a map in [controllers](controllers). |
 | [Lighting](Source/IslandCore/BoothAccents.h) | Turns detected attacks into levels for eight virtual lamps. [The show controller](Source/IslandCore/BoothFx.cpp) applies cues to the scene. |
 | [Crowd](Source/IslandCore/BoothCrowd.cpp) | Coordinates movement, reactions, sight lines and sound. |
 
 ```text
 Source/IslandCore/   Unreal Engine module: analysis, audio, lights, crowd and menus
+controllers/         MIDI maps, one file for each DJ controller
 examples/            Lighting example that runs in a terminal
-tests/               Portable lighting checks and macOS importer tests
+tests/               Portable lighting, loop and effect checks and macOS importer tests
 ```
 
 ## Your music and files
@@ -86,6 +89,12 @@ The [music menu](Source/IslandCore/BoothMusic.inl) checks known rekordbox locati
 **Find XML** looks for rekordbox exports up to three folders deep in Music, Downloads, Desktop and Documents. It also checks known rekordbox folders, the top of your home folder, the Shared folder, iCloud Drive and connected drives. If the newest export is still in iCloud, it asks macOS to download it. macOS may ask for access. When you reconnect a library, the importer checks for a newer export in the places you’ve already been asked about. You can also select an export or USB drive yourself.
 
 The [importer](Source/IslandCore/IslandLibrary.mm) writes a local index that can contain file paths, track metadata, playlists and cue points. Keep that index and your exports out of bug reports.
+
+## DJ controllers
+
+Plug in a controller before you press start. The club mixes for itself until you touch the controller, then the decks are yours. The game reads its maps from `Content/Data/controllers`, so copy the files from [controllers](controllers) there when you build.
+
+The DDJ-FLX4 map covers the decks, mixer, browser, loops and BEAT FX. Loops snap to the beat: use LOOP IN and OUT, or the pads in BEAT LOOP mode. BEAT FX SELECT steps through echo, reverb, flanger and trans, and the BEAT buttons set their length. Headphone cueing, hot cues and the other pad modes aren’t supported.
 
 ## Building in Unreal Engine
 

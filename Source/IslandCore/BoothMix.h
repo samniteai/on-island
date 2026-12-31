@@ -3,6 +3,9 @@
 #pragma once
 #include "CoreMinimal.h"
 #include "BoothSong.h"
+#include "BoothLoop.h"
+#include "BoothBeatFx.h"
+#include <algorithm>
 #include <atomic>
 
 struct FBoothSplit // cuts sound in two at one pitch, steep enough that a killed bass is really gone (24 dB an
@@ -203,6 +206,8 @@ struct FBoothVoice
     // only touched while the sound's lock is held
     TSharedPtr<FBoothSong> Song;
     double Frame = 0;
+    FBoothLoop Loop; // in frames
+    FBoothBeatFx Fx;
 
     FBoothOpeningFilter Opening;
 
@@ -218,6 +223,7 @@ struct FBoothVoice
         AutoLift = 0;
         Lift = {};
         Set = 0;
+        Loop = {};
         Opening = {};
     }
 
@@ -227,6 +233,8 @@ struct FBoothVoice
             return;
         const double To = FMath::Clamp(Sec, 0.0, Song->Seconds) * Song->SampleRate;
         Heard = To / Song->SampleRate;
+        if (To < Loop.From || To > Loop.To)
+            Loop.bOn = false; // you went somewhere else
         if (!bRun && Spin > .0005f)
             Home = To;
         else
@@ -274,9 +282,38 @@ struct FBoothVoice
         Count = 0;
         Want = Tempo + Bend;
         Todo = Push.exchange(0);
+        double Beat = 0, PerBeat = .5;
+        if (Song)
+        {
+            const double Sec = Frame / Song->SampleRate;
+            const int32 N = Song->Beats.Num();
+            if (N > 1)
+            {
+                const double* B = Song->Beats.GetData();
+                const int32 I = FMath::Clamp(int32(std::upper_bound(B, B + N, Sec) - B) - 1, 0, N - 2);
+                PerBeat = FMath::Max(.05, B[I + 1] - B[I]);
+                Beat = I + (Sec - B[I]) / PerBeat;
+            }
+            else if (Song->Bpm > 0)
+            {
+                PerBeat = 60. / Song->Bpm;
+                Beat = Sec / PerBeat;
+            }
+        }
+        Fx.Begin(Beat, PerBeat / FMath::Max(.3f, Tempo.load()));
     }
 
     FORCEINLINE void Add(float& L, float& R)
+    {
+        float A = 0, B = 0;
+        Play(A, B);
+        if (Fx.Busy())
+            Fx.Run(A, B, bGo); // also when the record stands still: the tail rings on
+        L += A;
+        R += B;
+    }
+
+    FORCEINLINE void Play(float& L, float& R)
     {
         if (!P)
             return;
@@ -341,6 +378,12 @@ struct FBoothVoice
         const bool bLift = Lift.Step();
         const bool bSweep = Sweep.Step(Color.load(std::memory_order_relaxed), Set);
         Frame += Step * Spin;
+        if (const double Over = bHeld ? 0 : Loop.Over(Frame); Over > 0)
+        {
+            OldAt = Frame;
+            Old = 1;
+            Frame -= Over;
+        } // round again, with the same short fade as any other jump
         const float Gain = FMath::Min(1.f, FMath::Abs(Spin) * 12) / 32768.f;
         const bool bFlat = FMath::Abs(Now4[0] - 1) + FMath::Abs(Now4[1] - 1) + FMath::Abs(Now4[2] - 1) < .002f;
         Eq += ((bFlat ? 0.f : 1.f) - Eq) * .002f;

@@ -83,6 +83,8 @@ void UBoothMidi::ReadMaps()
                 K.Deck = FMath::Clamp(int32(N) - 1, 0, 1);
             if (O->TryGetNumberField(TEXT("per_turn"), N) && N != 0)
                 K.Turn = 1 / N;
+            if (O->TryGetNumberField(TEXT("beats"), N))
+                K.Beats = float(N);
             K.bRelative = O->HasField(TEXT("relative")) && O->GetBoolField(TEXT("relative"));
             const TSharedPtr<FJsonValue> Main = O->TryGetField(TEXT("midi")), Fine = O->TryGetField(TEXT("fine"));
             if (!Main)
@@ -99,6 +101,8 @@ void UBoothMidi::ReadMaps()
                 M.Lamp[K.Deck][0] = K.Main;
             else if (K.Do == "cue" && !M.Lamp[K.Deck][1])
                 M.Lamp[K.Deck][1] = K.Main;
+            else if (K.Do == "fx_on" && !M.FxLamp)
+                M.FxLamp = K.Main;
         }
         Maps.Add(M);
         UE_LOG(LogBooth, Display, TEXT("Controller file: %s, %d controls"), *M.Name, M.Knobs.Num());
@@ -154,6 +158,7 @@ FString UBoothMidi::Look()
             LastHeard = LastScan;
             High.Reset();
             FMemory::Memset(Lit, -1);
+            FxLit = -1;
             In->OnMIDIRawEvent.AddWeakLambda(
                 this, [this](UMIDIDeviceInputController*, int32, int32 Type, int32 Channel, int32 A, int32 B) {
                     Feed((Type << 4) | ((Channel - 1) & 15), A, B);
@@ -177,6 +182,7 @@ FString UBoothMidi::Look()
     else
     {
         FMemory::Memset(Lit, -1);
+        FxLit = -1;
         if (Out && Using >= 0)
             for (const TArray<int32>& B : Maps[Using].Hello)
                 Out->SendMIDIControlChange(B[0] & 15, B[1], B[2]);
@@ -208,6 +214,11 @@ void UBoothMidi::Tick(float Dt)
             Lit[D][L] = bOn;
             Out->SendMIDINoteOn((C >> 8) & 15, C & 127, bOn ? 127 : 0);
         }
+    if (const int32 C = Maps[Using].FxLamp; C && FxLit != int8(B->bFx))
+    {
+        FxLit = B->bFx;
+        Out->SendMIDINoteOn((C >> 8) & 15, C & 127, B->bFx ? 127 : 0);
+    }
 }
 
 void UBoothMidi::Feed(int32 Status, int32 A, int32 B)
@@ -307,6 +318,44 @@ void UBoothMidi::Act(const FMidiKnob& K, float V, int32 Raw)
             B->Touched();
             B->Sync(K.Deck);
         }
+    }
+    else if (Do == "loop" || Do == "loop_in" || Do == "loop_out" || Do == "loop_half" || Do == "loop_double" ||
+             Do == "reloop")
+    {
+        if (!bDown)
+            return;
+        B->Touched();
+        if (Do == "loop")
+            B->LoopBeats(K.Deck, K.Beats);
+        else if (Do == "loop_in")
+            B->LoopIn(K.Deck);
+        else if (Do == "loop_out")
+            B->LoopOut(K.Deck);
+        else if (Do == "reloop")
+            B->Reloop(K.Deck);
+        else
+            B->LoopScale(K.Deck, Do == "loop_half" ? .5f : 2.f);
+    }
+    else if (Do == "fx_level" || Do == "fx_send")
+    {
+        B->Touched();
+        if (Do == "fx_level")
+            B->FxDepth(V);
+        else
+            B->FxSend(K.Deck, bDown);
+    }
+    else if (Do == "fx_on" || Do == "fx_cut" || Do == "fx_next" || Do == "fx_prev" || Do == "fx_less" ||
+             Do == "fx_more")
+    {
+        if (!bDown)
+            return;
+        B->Touched();
+        if (Do == "fx_on" || Do == "fx_cut")
+            B->FxSwitch(Do == "fx_cut");
+        else if (Do == "fx_next" || Do == "fx_prev")
+            B->FxPick(Do == "fx_next" ? 1 : -1);
+        else
+            B->FxTime(Do == "fx_more" ? 1 : -1);
     }
     else if (Do == "jog_touch")
     {

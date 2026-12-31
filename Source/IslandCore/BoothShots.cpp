@@ -802,16 +802,22 @@ void ABoothHud::Decks(float W, float H, float U)
         Box(X, Ty - 6 * U, 12 * U, 12 * U, V.bRun ? FLinearColor(.06f, .7f, .12f) : FLinearColor(.35f, .22f, .03f),
             6 * U);
         Say(Q ? Fit(FString::Printf(TEXT("%d   %s"), I + 1, Q->bIncluded ? TEXT("") : *Q->Title), 19 * U,
-                    Bw * (V.Color != 0 ? .46f : .62f), bLead)
+                    Bw * (V.Color != 0 || (D->bFx && D->bFxTo[I]) ? .46f : .62f), bLead)
               : FString::Printf(TEXT("%d   Turn the browse knob to pick a song"), I + 1),
             X + 22 * U, Ty, 19 * U, Ink, bLead, 0);
         if (Q)
         {
             const double Left = FMath::Max(0.0, Q->Seconds - D->Heard(I));
-            Say(FString::Printf(TEXT("%.1f BPM   %+.1f%%   %s   -%d:%02d"), Q->Bpm * V.Tempo, (V.Tempo - 1) * 100,
-                                *Q->Key, int32(Left) / 60, int32(Left) % 60),
+            const float Loop = D->LoopLength(I);
+            const FString Round = Loop <= 0  ? FString()
+                                  : Loop < 1 ? FString::Printf(TEXT("LOOP 1/%d   "), FMath::RoundToInt(1 / Loop))
+                                             : FString::Printf(TEXT("LOOP %d   "), FMath::RoundToInt(Loop));
+            Say(Round + FString::Printf(TEXT("%.1f BPM   %+.1f%%   %s   -%d:%02d"), Q->Bpm * V.Tempo,
+                                        (V.Tempo - 1) * 100, *Q->Key, int32(Left) / 60, int32(Left) % 60),
                 X + Bw, Ty, 19 * U, Ink, false, 1);
-            if (const float Tint = V.Color; Tint != 0)
+            if (D->bFx && D->bFxTo[I])
+                Say(D->FxName(), X + Bw * .5f, Ty, 19 * U, FLinearColor(.3f, .7f, 1.f), true, 0);
+            else if (const float Tint = V.Color; Tint != 0)
                 Say(FString::Printf(TEXT("%s %.0f%%"), Tint < 0 ? TEXT("LOW PASS") : TEXT("HIGH PASS"),
                                     FMath::Abs(Tint) * 100),
                     X + Bw * .5f, Ty, 19 * U, FLinearColor(.95f, .55f, .12f), true, 0);

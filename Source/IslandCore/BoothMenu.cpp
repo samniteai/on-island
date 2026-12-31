@@ -1038,7 +1038,11 @@ void FBoothMenu::Go()
 {
     if (FBoothCrate::Checking() || Going >= 0)
         return;
-    Mode = 0;
+    // With a known DJ controller plugged in you may take over. Until you touch it, the club mixes for itself.
+    UBoothMidi* Midi = Hud.IsValid() ? Hud->GetWorld()->GetSubsystem<UBoothMidi>() : nullptr;
+    if (Midi && Midi->Found.IsEmpty())
+        Midi->Look(); // it may have been plugged in since the last look
+    Mode = Midi && Midi->Found.Len() ? 1 : 0;
     Next_ = Arcade.Elsewhere(Hud.Get());
     if (!Next_.IsNone())
     {
