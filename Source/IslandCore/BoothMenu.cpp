@@ -1263,7 +1263,7 @@ bool FBoothMenu::HandleKeyDownEvent(FSlateApplication&, const FKeyEvent& E)
         const bool bBent = Player && Player->IsBentIn();
 
         // Manual Mix: F bends into / stands up from the DJ console; ESC unwinds Cheatsheet -> Bend-In
-        if (bManual && K == EKeys::F)
+        if (bManual && K == EKeys::F && !E.IsAltDown())
         {
             if (!E.IsRepeat() && Player)
             {
@@ -1293,6 +1293,29 @@ bool FBoothMenu::HandleKeyDownEvent(FSlateApplication&, const FKeyEvent& E)
                 }
             }
             return true;
+        }
+        // Quick focus presets while bent in: Tab (cycle) and Alt+1/2/3/4/5 (direct unit focus)
+        if (bManual && bBent && Player && !bQueue)
+        {
+            if (K == EKeys::Tab && !E.IsAltDown())
+            {
+                if (!E.IsRepeat())
+                    Player->CycleConsoleFocus(E.IsShiftDown() ? -1 : 1);
+                return true;
+            }
+            if (E.IsAltDown())
+            {
+                const FKey FocusKeys[5] = {EKeys::One, EKeys::Two, EKeys::Three, EKeys::Four, EKeys::Five};
+                for (int32 FIdx = 0; FIdx < 5; ++FIdx)
+                {
+                    if (K == FocusKeys[FIdx])
+                    {
+                        if (!E.IsRepeat())
+                            Player->SetConsoleFocus(static_cast<BoothConsoleMath::EConsoleFocus>(FIdx));
+                        return true;
+                    }
+                }
+            }
         }
 
         // Manual Mix ergonomic keyboard shortcuts (non-colliding with WASD when standing; consume repeats cleanly)
@@ -1834,6 +1857,11 @@ bool FBoothMenu::HandleMouseButtonDownEvent(FSlateApplication&, const FPointerEv
         bMenuPress = true;
         if (M.X >= 0 && ConsoleUI.HandleMouseDown(Hud.Get(), M, bRight, E.IsShiftDown(), false))
             return true;
+        if (bRight && M.X >= 0)
+        {
+            bRightFocusDrag = true;
+            RightFocusLast = M;
+        }
         return true;
     }
     if (!bLeft)
@@ -1857,7 +1885,16 @@ bool FBoothMenu::HandleMouseMoveEvent(FSlateApplication&, const FPointerEvent& E
     {
         PointerFrame = MAX_uint64;
         TGuardValue<const FPointerEvent*> Event(PointerEvent, &E);
-        ConsoleUI.HandleMouseMove(Hud.Get(), Mouse(), E.IsShiftDown());
+        const FVector2D M = Mouse();
+        if (bRightFocusDrag)
+        {
+            const FVector2D Delta = M - RightFocusLast;
+            RightFocusLast = M;
+            if (ABoothPlayer* Player = Cast<ABoothPlayer>(UGameplayStatics::GetPlayerPawn(Hud.Get(), 0)))
+                Player->AddFocusPan(Delta / FMath::Max(1.0, Size.X));
+            return false;
+        }
+        ConsoleUI.HandleMouseMove(Hud.Get(), M, E.IsShiftDown());
         return false;
     }
     if (Drag && Mine())
@@ -1880,6 +1917,8 @@ bool FBoothMenu::HandleMouseButtonUpEvent(FSlateApplication& App, const FPointer
         (E.GetEffectingButton() == EKeys::LeftMouseButton || E.GetEffectingButton() == EKeys::RightMouseButton))
     {
         bMenuPress = false;
+        if (E.GetEffectingButton() == EKeys::RightMouseButton)
+            bRightFocusDrag = false;
         ConsoleUI.HandleMouseUp(Hud.Get());
         return true;
     }
@@ -3398,6 +3437,7 @@ void FBoothMenu::CancelAllHolds()
         if (D)
             D->SetPitchBendHold(BendKeyDeck, 0);
     }
+    bRightFocusDrag = false;
     ConsoleUI.ReleaseAllHolds(H);
 }
 

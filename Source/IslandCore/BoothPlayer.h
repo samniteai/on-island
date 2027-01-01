@@ -3,6 +3,7 @@
 #pragma once
 #include "BoothShake.h"
 #include "BoothGait.h"
+#include "BoothConsoleMath.h"
 #include "GameFramework/Character.h"
 #include "GameFramework/GameModeBase.h"
 #include "InputActionValue.h"
@@ -40,6 +41,11 @@ public:
     float GetBendAlpha() const { return BendAlpha; }
     void SetBentIn(bool bOn);
     void ToggleBentIn();
+    BoothConsoleMath::EConsoleFocus GetConsoleFocus() const { return ConsoleFocus; }
+    void SetConsoleFocus(BoothConsoleMath::EConsoleFocus Focus);
+    void CycleConsoleFocus(int32 Delta = 1);
+    void AddFocusPan(FVector2D DeltaNorm);
+    void ResetFocusPan() { FocusPan = FVector2D::ZeroVector; }
 private:
     UPROPERTY()
     TObjectPtr<UInputMappingContext> Map;
@@ -109,6 +115,12 @@ private:
     FVector Safe = FVector::ZeroVector;
     bool bBentIn = false;
     float BendAlpha = 0.f;
+    BoothConsoleMath::EConsoleFocus ConsoleFocus = BoothConsoleMath::EConsoleFocus::FullConsole;
+    FVector2D FocusPan = FVector2D::ZeroVector;
+    FVector FocusCamLoc = FVector::ZeroVector;
+    FQuat FocusCamRot = FQuat::Identity;
+    float FocusCamFov = 76.f;
+    bool bFocusCamPrimed = false;
 };
 
 UCLASS()

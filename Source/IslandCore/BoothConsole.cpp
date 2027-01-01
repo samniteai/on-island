@@ -487,21 +487,21 @@ void FBoothConsole::Draw(ABoothHud* Hud, float W, float H, float Alpha, FVector2
                      Alpha);
     }
 
-    // Center Column: Master + Meters + Headphones + Beat FX
+    // Center Column: Master + Meters + Headphones + Beat FX (Deck = -1 so center controls never change ActiveDeck)
     const float MidX = MX + MixerW * 0.5f;
     AddKnob(FVector2D(MidX - 46 * U, Y0 + 62 * U), 20 * U, FMath::Clamp(Deck->Audio->Master.load() / 1.25f, 0.f, 1.f),
-            0.8f, TEXT("MASTER"), CHex(0xFF4268), Act_MasterKnob, 0);
+            0.8f, TEXT("MASTER"), CHex(0xFF4268), Act_MasterKnob, -1);
     DrawMeterBar(Hud, MidX + 18 * U, Y0 + 38 * U, 10 * U, 64 * U, Deck->Meters.B, Alpha);
     DrawMeterBar(Hud, MidX + 32 * U, Y0 + 38 * U, 10 * U, 64 * U, Deck->Meters.A, Alpha);
 
     Hud->Say(TEXT("HEADPHONES"), MidX, Y0 + 122 * U, 10.5f * U, CHex(0x98A2B8, Alpha), true, 0.5f);
     AddKnob(FVector2D(MidX - 46 * U, Y0 + 154 * U), 16 * U, Deck->Audio->CueMix.load(), 0.f, TEXT("CUE/MST"),
-            CHex(0xFF9F1C), Act_CueMix, 0);
+            CHex(0xFF9F1C), Act_CueMix, -1);
     AddKnob(FVector2D(MidX + 46 * U, Y0 + 154 * U), 16 * U, FMath::Clamp(Deck->Audio->CueGain.load() / 1.5f, 0.f, 1.f),
-            0.57f, TEXT("LEVEL"), CHex(0xFF9F1C), Act_CueGain, 0);
+            0.57f, TEXT("LEVEL"), CHex(0xFF9F1C), Act_CueGain, -1);
     AddBtn(MidX - 52 * U, Y0 + 190 * U, 104 * U, 24 * U,
            Deck->Audio->bSplitCue.load() ? TEXT("SPLIT CUE: ON") : TEXT("SPLIT CUE"), Deck->Audio->bSplitCue.load(),
-           CHex(0xFF9F1C), Act_SplitCue, 0, 0, 10.f);
+           CHex(0xFF9F1C), Act_SplitCue, -1, 0, 10.f);
 
     // Beat FX Unit with live wet/dry & routing banner
     const int32 FxType = Deck->Audio->BeatFxType.load();
@@ -515,16 +515,16 @@ void FBoothConsole::Draw(ABoothHud* Hud, float W, float H, float Alpha, FVector2
                              FMath::RoundToInt(Deck->Audio->BeatFxDepth.load() * 100.f)),
              MidX, Y0 + 238 * U, 10.5f * U, bFxOn ? CHex(0x52FF9A, Alpha) : CHex(0x3C9EFF, Alpha), true, 0.5f);
     AddBtn(MidX - 98 * U, Y0 + 254 * U, 196 * U, 26 * U, UTF8_TO_TCHAR(BoothFxRack::BeatFxName(FxType)), false,
-           CHex(0x3C9EFF), Act_BeatFxType, 0, 0, 11.5f);
+           CHex(0x3C9EFF), Act_BeatFxType, -1, 0, 11.5f);
     AddBtn(MidX - 98 * U, Y0 + 286 * U, 94 * U, 24 * U, TargetLabels[FMath::Clamp(FxTarget, 0, 2)], false,
-           CHex(0x3C9EFF), Act_BeatFxTarget, 0, 0, 10.f);
+           CHex(0x3C9EFF), Act_BeatFxTarget, -1, 0, 10.f);
     AddBtn(MidX + 4 * U, Y0 + 286 * U, 94 * U, 24 * U,
            FString::Printf(TEXT("%s BEAT"), UTF8_TO_TCHAR(BoothFxRack::BeatDivisionLabel(FxDiv))), false,
-           CHex(0x3C9EFF), Act_BeatFxDiv, 0, 0, 10.f);
+           CHex(0x3C9EFF), Act_BeatFxDiv, -1, 0, 10.f);
     AddKnob(FVector2D(MidX - 48 * U, Y0 + 354 * U), 20 * U, Deck->Audio->BeatFxDepth.load(), 0.5f, TEXT("WET/DRY"),
-            CHex(0x3C9EFF), Act_BeatFxDepth, 0);
+            CHex(0x3C9EFF), Act_BeatFxDepth, -1);
     AddBtn(MidX + 6 * U, Y0 + 334 * U, 92 * U, 44 * U, bFxOn ? TEXT("FX ON") : TEXT("FX OFF"), bFxOn, CHex(0x3C9EFF),
-           Act_BeatFxToggle, 0, 0, 12.5f);
+           Act_BeatFxToggle, -1, 0, 12.5f);
 
     // Crossfader + Crossfader Curve Selector
     const float CFw = 240 * U;
@@ -538,8 +538,8 @@ void FBoothConsole::Draw(ABoothHud* Hud, float W, float H, float Alpha, FVector2
     Hud->Say(TEXT("CROSSFADER"), MidX - 42 * U, CFy - 12 * U, 10 * U, CHex(0x98A2B8, Alpha), false, 0.5f);
     AddBtn(MidX + 22 * U, CFy - 23 * U, 96 * U, 20 * U,
            UTF8_TO_TCHAR(BoothDsp::CrossfaderCurveLabel(Deck->CrossfaderCurve)), false, CHex(0x3C9EFF), Act_CrossCurve,
-           0, 0, 9.5f);
-    Controls.Add({FBox2D(FVector2D(CFx, CFy), FVector2D(CFx + CFw, CFy + CFh)), EControlKind::HFader, Act_Crossfader, 0,
+           -1, 0, 9.5f);
+    Controls.Add({FBox2D(FVector2D(CFx, CFy), FVector2D(CFx + CFw, CFy + CFh)), EControlKind::HFader, Act_Crossfader, -1,
                   0, Cross, 0.5f});
 
     // ---- Populate Live Numeric Readout in Top Bar (Active Drag or Hovered Continuous Control)
@@ -666,7 +666,8 @@ void FBoothConsole::TriggerButton(const UObject* World, const FControlHit& C, bo
     ABoothDeck* Deck = ABoothDeck::Get(World);
     if (!Deck || !Deck->Audio)
         return;
-    Deck->ActiveDeck = C.Deck;
+    if (C.Deck >= 0)
+        Deck->ActiveDeck = C.Deck;
     switch (C.Action)
     {
     case Act_Play:
@@ -809,6 +810,8 @@ bool FBoothConsole::HandleMouseDown(const UObject* World, FVector2D Mouse, bool 
         const FControlHit& C = Controls[I];
         if (!C.Box.IsInside(Mouse))
             continue;
+        if (bRightButton && C.Action != Act_HotCue)
+            return false; // Allow right-click drag anywhere outside Hot Cue pads to pan console focus
         if (C.Kind == EControlKind::Button)
         {
             TriggerButton(World, C, bRightButton, bShift);
@@ -822,7 +825,8 @@ bool FBoothConsole::HandleMouseDown(const UObject* World, FVector2D Mouse, bool 
                 continue;
             if (ABoothDeck* Deck = ABoothDeck::Get(World))
             {
-                Deck->ActiveDeck = C.Deck;
+                if (C.Deck >= 0)
+                    Deck->ActiveDeck = C.Deck;
                 Deck->Touched();
                 bHoldJogTop = Dist < MaxR * 0.72f;
                 HoldJogDeck = C.Deck;

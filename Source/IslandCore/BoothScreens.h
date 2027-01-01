@@ -4,6 +4,7 @@
 #include "GameFramework/Actor.h"
 #include "BoothSong.h"
 #include "BoothPlatter.h"
+#include "BoothConsoleMath.h"
 #include "BoothScreens.generated.h"
 
 class UTextureRenderTarget2D;
@@ -45,6 +46,19 @@ struct FPlayerFace
     float Tempo = 1;
 };
 
+/** Captured 3D hardware mesh transform, bounds, and asset-blind top-face surface for interactive console mode. */
+struct FBoothHardwareUnit
+{
+    TWeakObjectPtr<UStaticMeshComponent> Mesh;
+    TWeakObjectPtr<UStaticMeshComponent> ScreenMesh;
+    TWeakObjectPtr<UStaticMeshComponent> JogWheelMesh;
+    FTransform WorldTransform = FTransform::Identity;
+    FBox LocalBounds = FBox(ForceInit);
+    FBox WorldBounds = FBox(ForceInit);
+    BoothConsoleMath::FUnitSurface Surface;
+    bool bValid = false;
+};
+
 /** Finds the players by their tags P1 to P4. The master player shows the song that is playing; the others hold the
  * next ones. */
 UCLASS()
@@ -59,6 +73,16 @@ public:
     TOptional<FVector> PlayerAnchor[2], MixerEdge;
     FVector MixerTop = FVector::ZeroVector;
     TOptional<FVector> RollAnchor; // world position of the effects unit's upper lip
+
+    // Asset-blind 3D hardware spatial capture (P2, BostromMixer, P3, BostromFX, plus optional P1/P4)
+    FBoothHardwareUnit HardwareUnits[static_cast<int32>(BoothConsoleMath::EHardwareUnit::Count)];
+    BoothConsoleMath::FAxisAdjust HardwareAdjust[static_cast<int32>(BoothConsoleMath::EHardwareUnit::Count)];
+    BoothConsoleMath::FBoothFrame ConsoleFrame;
+    FBox ConsoleUnionBounds = FBox(ForceInit);
+
+    void RebuildConsoleSurfaces();
+    const BoothConsoleMath::FUnitSurface* GetUnitSurface(BoothConsoleMath::EHardwareUnit Unit) const;
+    FBox GetFocusBounds(BoothConsoleMath::EConsoleFocus Focus) const;
     void Zoom(int32 Steps); // + closer, - further out. Both decks together, so the beats stay comparable
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Booth")
     float Seconds = 7; // how much music fits across the screen

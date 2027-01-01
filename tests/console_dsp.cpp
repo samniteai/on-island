@@ -5,6 +5,7 @@
 // - Crossfader curves (Constant Power, Linear, Scratch Cut)
 // - Loop Roll slip-timeline return accuracy & Instant Doubles state sync
 // - Expanded Color FX (with Resonance), Beat FX, 2-Ch & 4-Ch Cue Ring Buffers, and Settings JSON
+#include "BoothConsoleMath.h"
 #include "BoothCueAudio.h"
 #include "BoothDspCore.h"
 #include "BoothFxRack.h"
@@ -726,6 +727,216 @@ static void TestBeatFxBypassHistoryAndSlipRollIsolation()
            "live history ring must keep advancing during Slip Roll so next capture hears live audio");
 }
 
+static void TestConsoleSpatialRaycastAndRigs()
+{
+    using namespace BoothConsoleMath;
+
+    // Helper: build 8 transformed world corners & 3 unit world axes for a local box rotated by YawDeg around Z,
+    // scaled non-uniformly (including negative/mirrored scales), and translated to Center.
+    auto MakeTransformedBox = [](const FVec3& LocalHalfExt, const FVec3& Scale, double YawDeg, const FVec3& Center,
+                                 FVec3 OutCorners[8], FVec3 OutAxes[3]) {
+        const double Rad = YawDeg * (Pi / 180.0);
+        const double C = std::cos(Rad);
+        const double S = std::sin(Rad);
+        auto RotZ = [&](const FVec3& V) -> FVec3 {
+            return {V.X * C - V.Y * S, V.X * S + V.Y * C, V.Z};
+        };
+        OutAxes[0] = RotZ({Scale.X >= 0.0 ? 1.0 : -1.0, 0.0, 0.0}).Normalized();
+        OutAxes[1] = RotZ({0.0, Scale.Y >= 0.0 ? 1.0 : -1.0, 0.0}).Normalized();
+        OutAxes[2] = RotZ({0.0, 0.0, Scale.Z >= 0.0 ? 1.0 : -1.0}).Normalized();
+
+        int32_t Idx = 0;
+        for (int32_t IZ : {-1, 1})
+            for (int32_t IY : {-1, 1})
+                for (int32_t IX : {-1, 1})
+                {
+                    const FVec3 Local{IX * LocalHalfExt.X * Scale.X, IY * LocalHalfExt.Y * Scale.Y,
+                                      IZ * LocalHalfExt.Z * Scale.Z};
+                    OutCorners[Idx++] = Center + RotZ(Local);
+                }
+    };
+
+    // 1. Canonical booth frame derived from P2 -> P3 (works for any club orientation)
+    const FVec3 P2Center{28.0, -48.0, 100.0};
+    const FVec3 MixerCenter{28.0, 0.0, 100.0};
+    const FVec3 P3Center{28.0, 48.0, 100.0};
+    const FBoothFrame Frame = BuildBoothFrame(true, P2Center, true, P3Center, true, MixerCenter);
+    Expect(Frame.bDerivedFromDecks, "booth frame must derive from P2 -> P3");
+    Expect(std::abs(Frame.Right.Y - 1.0) < 1e-6, "P2->P3 canonical Right must be +Y");
+    Expect(std::abs(Frame.Front.X + 1.0) < 1e-6, "canonical Back->Front must be -X (toward DJ)");
+    Expect(std::abs(Frame.Up.Z - 1.0) < 1e-6, "canonical Up must be +Z");
+
+    // 2. Asset-blind invariance: test 0, 90, 180, 270 deg local rotations, non-uniform scales, and negative mirroring!
+    // Each synthetic CDJ occupies the exact same physical world box: X in [8, 48] (depth 40), Y in [-64, -32] (width 32), Z in [92, 108].
+    struct FRigVariant
+    {
+        FVec3 LocalHalf;
+        FVec3 Scale;
+        double YawDeg;
+    };
+    const FRigVariant Variants[] = {
+        {{20.0, 16.0, 8.0}, {1.0, 1.0, 1.0}, 0.0},
+        {{16.0, 20.0, 8.0}, {1.0, 1.0, 1.0}, 90.0},
+        {{20.0, 16.0, 8.0}, {1.0, 1.0, 1.0}, 180.0},
+        {{16.0, 20.0, 8.0}, {1.0, 1.0, 1.0}, 270.0},
+        {{10.0, 32.0, 4.0}, {2.0, 0.5, 2.0}, 0.0}, // non-uniform scale
+        {{8.0, 10.0, 4.0}, {-2.0, 2.0, -2.0}, 90.0}, // rotated 90 deg + non-uniform + mirrored negative scale!
+    };
+
+    // Probe point on the physical top face: 25% from left (Y = -64 + 8 = -56), 75% back->front (X = 48 - 30 = 18), Z = 108
+    const FVec3 ProbeOrigin{18.0, -56.0, 160.0};
+    const FVec3 DownDir{0.0, 0.0, -1.0};
+    for (const FRigVariant& V : Variants)
+    {
+        FVec3 Corners[8], Axes[3];
+        MakeTransformedBox(V.LocalHalf, V.Scale, V.YawDeg, P2Center, Corners, Axes);
+        const FUnitSurface Surf = BuildUnitSurfaceFromCorners(EHardwareUnit::LeftCdj, Corners, Axes, Frame);
+        Expect(Surf.bValid, "transformed surface must be valid");
+        Expect(std::abs(Surf.SizeU - 32.0) < 1e-4 && std::abs(Surf.SizeV - 40.0) < 1e-4,
+               "physical SizeU/SizeV must match world extents across rotations/scales/mirroring");
+
+        double U = 0.0, VHit = 0.0, T = 0.0;
+        FVec3 WorldHit;
+        Expect(IntersectTopFace(Surf, ProbeOrigin, DownDir, U, VHit, WorldHit, T),
+               "top-down ray must intersect top face");
+        Expect(std::abs(U - 0.25) < 1e-4 && std::abs(VHit - 0.75) < 1e-4,
+               "UV must stay invariant (0.25, 0.75) under 90/180/270 deg rotations, scaling, and mirroring");
+        Expect(std::abs(WorldHit.Z - 108.0) < 1e-4 && std::abs(T - 52.0) < 1e-4, "world hit Z and T must be exact");
+
+        // Reject back-facing ray (coming from underneath the booth), parallel ray, behind-origin ray, and off-unit miss
+        Expect(!IntersectTopFace(Surf, {18.0, -56.0, 50.0}, {0.0, 0.0, 1.0}, U, VHit, WorldHit, T),
+               "back-facing ray from below must miss");
+        Expect(!IntersectTopFace(Surf, {18.0, -56.0, 108.0}, {0.0, 1.0, 0.0}, U, VHit, WorldHit, T),
+               "parallel ray must miss");
+        Expect(!IntersectTopFace(Surf, {18.0, -56.0, 90.0}, {0.0, 0.0, -1.0}, U, VHit, WorldHit, T),
+               "ray starting below top face going down must miss (T < 0)");
+        Expect(!IntersectTopFace(Surf, {18.0, -10.0, 160.0}, DownDir, U, VHit, WorldHit, T),
+               "out-of-bounds ray outside CDJ footprint must miss");
+    }
+
+    // 3. FAxisAdjust (bSwapUV, bFlipU, bFlipV, PlaneOffsetCm, MarginU, MarginV)
+    {
+        FVec3 Corners[8], Axes[3];
+        MakeTransformedBox({20.0, 16.0, 8.0}, {1.0, 1.0, 1.0}, 0.0, P2Center, Corners, Axes);
+        FAxisAdjust Adj;
+        Adj.bSwapUV = true;
+        Adj.bFlipU = true;
+        Adj.bFlipV = false;
+        Adj.PlaneOffsetCm = 2.5;
+        Adj.MarginU = 0.0;
+        Adj.MarginV = 0.0;
+        const FUnitSurface Surf = BuildUnitSurfaceFromCorners(EHardwareUnit::LeftCdj, Corners, Axes, Frame, Adj);
+        double U = 0.0, VHit = 0.0, T = 0.0;
+        FVec3 WorldHit;
+        Expect(IntersectTopFace(Surf, ProbeOrigin, DownDir, U, VHit, WorldHit, T), "adjusted plane must hit");
+        // Raw was (0.25, 0.75) -> swap -> (0.75, 0.25) -> flipU -> (0.25, 0.25); plane Z = 108 + 2.5 = 110.5
+        Expect(std::abs(U - 0.25) < 1e-4 && std::abs(VHit - 0.25) < 1e-4,
+               "FAxisAdjust swap+flipU must transform (0.25,0.75) -> (0.25,0.25)");
+        Expect(std::abs(WorldHit.Z - 110.5) < 1e-4 && std::abs(T - 49.5) < 1e-4,
+               "PlaneOffsetCm must shift intersection plane along Normal");
+
+        // Margin clipping: raw U=0.05 with MarginU=0.10 must fall outside [0, 1] and miss
+        FAxisAdjust Marg;
+        Marg.MarginU = 0.10;
+        const FUnitSurface MargSurf = BuildUnitSurfaceFromCorners(EHardwareUnit::LeftCdj, Corners, Axes, Frame, Marg);
+        Expect(!IntersectTopFace(MargSurf, {28.0, -64.0 + 32.0 * 0.05, 160.0}, DownDir, U, VHit, WorldHit, T),
+               "point inside MarginU bezel must miss");
+    }
+
+    // 4. F.Wheel-anchored 2-zone jog wheel (off-center wheel, inner platter = scratch, outer rim = nudge)
+    {
+        FVec3 Corners[8], Axes[3];
+        MakeTransformedBox({20.0, 16.0, 8.0}, {1.0, 1.0, 1.0}, 0.0, P2Center, Corners, Axes);
+        FUnitSurface Cdj = BuildUnitSurfaceFromCorners(EHardwareUnit::LeftCdj, Corners, Axes, Frame);
+
+        // Place F.Wheel deliberately off-center at world Y = -45 (U = 19/32 = 0.59375), X = 24 (V = 24/40 = 0.60),
+        // radius 8 cm in both U and V (circular in world cm -> non-equal RadiusU = 0.25, RadiusV = 0.20 in UV!).
+        FVec3 WheelCorners[8], WheelAxes[3];
+        MakeTransformedBox({8.0, 8.0, 2.0}, {1.0, 1.0, 1.0}, 35.0, {24.0, -45.0, 109.0}, WheelCorners, WheelAxes);
+        AttachJogWheelAnchor(Cdj, WheelCorners, 0.72);
+        Expect(Cdj.Jog.bValid, "F.Wheel jog anchor must be valid");
+        Expect(std::abs(Cdj.Jog.CenterU - (19.0 / 32.0)) < 1e-4 && std::abs(Cdj.Jog.CenterV - 0.60) < 1e-4,
+               "jog center must anchor to F.Wheel's actual component center, not hardcoded CDJ center");
+
+        // Hit near wheel center (4 cm right -> r = 0.5 < 0.72) -> inner platter JogScratch, Deck 0
+        double U = 0.0, VHit = 0.0, T = 0.0;
+        FVec3 WorldHit;
+        FZoneHit Hit;
+        Expect(IntersectTopFace(Cdj, {24.0, -41.0, 160.0}, DownDir, U, VHit, WorldHit, T), "inner jog ray must hit");
+        Expect(HitTestZone(Cdj, U, VHit, Hit), "inner jog must hit a zone");
+        Expect(Hit.Kind == EControlZoneKind::JogScratch && Hit.Action == EControlZoneAction::JogScratch &&
+                   Hit.Deck == 0,
+               "inner platter (< 0.72 R) must classify as JogScratch on Deck 0");
+
+        // Hit on outer rim (6.8 cm right -> r = 0.85 in [0.72, 1.0]) -> outer rim JogNudge, Deck 0
+        Expect(IntersectTopFace(Cdj, {24.0, -38.2, 160.0}, DownDir, U, VHit, WorldHit, T), "outer rim ray must hit");
+        Expect(HitTestZone(Cdj, U, VHit, Hit), "outer rim must hit a zone");
+        Expect(Hit.Kind == EControlZoneKind::JogNudge && Hit.Action == EControlZoneAction::JogNudge && Hit.Deck == 0,
+               "outer rim ([0.72, 1.0] R) must classify as JogNudge on Deck 0");
+    }
+
+    // 5. Deck = -1 invariant on all center-mixer, headphone-cue, crossfader, curve, and RMX controls
+    {
+        FVec3 MixerCorners[8], MixerAxes[3];
+        MakeTransformedBox({20.0, 16.0, 8.0}, {1.0, 1.0, 1.0}, 0.0, MixerCenter, MixerCorners, MixerAxes);
+        const FUnitSurface Mixer = BuildUnitSurfaceFromCorners(EHardwareUnit::CenterMixer, MixerCorners, MixerAxes, Frame);
+
+        FVec3 RmxCorners[8], RmxAxes[3];
+        MakeTransformedBox({10.0, 14.0, 4.0}, {1.0, 1.0, 1.0}, 0.0, {55.0, 0.0, 118.0}, RmxCorners, RmxAxes);
+        const FUnitSurface Rmx = BuildUnitSurfaceFromCorners(EHardwareUnit::RmxFx, RmxCorners, RmxAxes, Frame);
+
+        int32_t ActiveDeck = 1; // Start on Deck 2
+        auto VerifySharedControl = [&](const FUnitSurface& Surf, EControlZoneAction ExpectedAction) {
+            bool bChecked = false;
+            for (const FControlZone& Z : Surf.Zones)
+            {
+                if (Z.Action != ExpectedAction)
+                    continue;
+                Expect(Z.Deck == -1, "shared center/cue/crossfader/RMX control must encode Deck = -1");
+                FZoneHit Hit;
+                Expect(HitTestZone(Surf, 0.5 * (Z.U0 + Z.U1), 0.5 * (Z.V0 + Z.V1), Hit),
+                       "zone center must hit test cleanly");
+                Expect(Hit.Deck == -1, "hit result for shared control must report Deck = -1");
+                ApplyDeckSelection(ActiveDeck, Hit.Deck);
+                Expect(ActiveDeck == 1, "Deck = -1 control must NEVER mutate ActiveDeck");
+                bChecked = true;
+            }
+            Expect(bChecked, "expected shared control zone must exist");
+        };
+
+        VerifySharedControl(Mixer, EControlZoneAction::MasterKnob);
+        VerifySharedControl(Mixer, EControlZoneAction::CueMix);
+        VerifySharedControl(Mixer, EControlZoneAction::CueGain);
+        VerifySharedControl(Mixer, EControlZoneAction::SplitCue);
+        VerifySharedControl(Mixer, EControlZoneAction::Crossfader);
+        VerifySharedControl(Mixer, EControlZoneAction::CrossCurve);
+        VerifySharedControl(Mixer, EControlZoneAction::BeatFxToggle);
+        VerifySharedControl(Rmx, EControlZoneAction::BeatFxToggle);
+        VerifySharedControl(Rmx, EControlZoneAction::BeatFxDepth);
+
+        // Positive check: hitting a Deck 0 control updates ActiveDeck to 0
+        ApplyDeckSelection(ActiveDeck, 0);
+        Expect(ActiveDeck == 0, "Deck >= 0 control must update ActiveDeck");
+    }
+
+    // 6. Dynamic bbox camera framing scales cleanly with club scale and rotated booth frames
+    {
+        FBox3 SmallBooth, LargeBooth;
+        SmallBooth.Expand({10.0, -60.0, 90.0});
+        SmallBooth.Expand({50.0, 60.0, 110.0});
+        LargeBooth.Expand({20.0, -120.0, 140.0});
+        LargeBooth.Expand({100.0, 120.0, 180.0});
+        const FCameraPreset SmallCam = ComputeCameraPreset(SmallBooth, Frame, EConsoleFocus::FullConsole, 76.0, 16.0 / 9.0);
+        const FCameraPreset LargeCam = ComputeCameraPreset(LargeBooth, Frame, EConsoleFocus::FullConsole, 76.0, 16.0 / 9.0);
+        Expect(SmallCam.bValid && LargeCam.bValid, "camera presets must be valid");
+        const double SmallDist = (SmallCam.Location - SmallCam.Target).Len();
+        const double LargeDist = (LargeCam.Location - LargeCam.Target).Len();
+        Expect(LargeDist > SmallDist * 1.7, "framing distance must scale dynamically with booth union FBox");
+        Expect(SmallCam.Location.Z > SmallCam.Target.Z && SmallCam.Location.X < SmallCam.Target.X,
+               "camera must sit elevated on the DJ side (+Front, +Up) looking down at target");
+    }
+}
+
 int main()
 {
     TestSettings();
@@ -737,5 +948,6 @@ int main()
     TestBeatFxBypassHistoryAndSlipRollIsolation();
     TestRingBuffers();
     TestProducerGateAndDualRouting();
+    TestConsoleSpatialRaycastAndRigs();
     return 0;
 }

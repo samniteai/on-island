@@ -143,6 +143,8 @@ private:
     FBoothConsole ConsoleUI;
     bool bCueKeyHeld = false, bRollKeyHeld = false, bBendKeyHeld = false;
     bool bHadViewportFocus = false;
+    bool bRightFocusDrag = false;
+    FVector2D RightFocusLast = FVector2D::ZeroVector;
     int32 CueKeyDeck = 0, RollKeyDeck = 0, BendKeyDeck = 0;
     float RollKeyBeats = 0.5f;
     FName Next_; // the arcade menu, and the level to load when the club you picked is another one

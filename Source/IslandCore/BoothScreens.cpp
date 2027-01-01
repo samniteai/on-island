@@ -19,6 +19,7 @@
 #include "Engine/TextureRenderTarget2D.h"
 #include "EngineUtils.h"
 #include "Kismet/GameplayStatics.h"
+#include "HAL/IConsoleManager.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "TextureResource.h"
 
@@ -324,33 +325,69 @@ void ABoothScreens::BeginPlay()
     }
     for (TActorIterator<AStaticMeshActor> It(GetWorld()); It; ++It)
     {
+        UStaticMeshComponent* Gear = It->GetStaticMeshComponent();
+        const UStaticMesh* Asset = Gear ? Gear->GetStaticMesh() : nullptr;
+        static const FName Unit(TEXT("BostromFX")), Mixer(TEXT("BostromMixer")), Player(TEXT("BostromPlayer"));
+
+        auto RecordHardware = [&](BoothConsoleMath::EHardwareUnit Id) {
+            FBoothHardwareUnit& H = HardwareUnits[static_cast<int32>(Id)];
+            H.Mesh = Gear;
+            H.WorldTransform = Gear->GetComponentTransform();
+            H.LocalBounds = Asset->GetBoundingBox();
+            H.WorldBounds = Gear->Bounds.GetBox();
+            H.bValid = true;
+        };
+
         // The stand is recessed by different amounts in each booth. Cache its
-        // actual top edge during the existing gear scan, including in cooked maps.
-        if (!RollAnchor.IsSet() || !MixerEdge.IsSet() || !PlayerAnchor[0].IsSet() || !PlayerAnchor[1].IsSet())
+        // actual top edge and full 3D hardware transform/bounds during the existing gear scan.
+        if (Asset && !It->IsHidden())
         {
-            const UStaticMeshComponent* Gear = It->GetStaticMeshComponent();
-            const UStaticMesh* Asset = Gear ? Gear->GetStaticMesh() : nullptr;
-            static const FName Unit(TEXT("BostromFX")), Mixer(TEXT("BostromMixer")), Player(TEXT("BostromPlayer"));
-            if (Asset && Asset->GetFName() == Mixer)
+            const FName AssetName = Asset->GetFName();
+            if (AssetName == Mixer)
             {
                 const FBox Box = Gear->Bounds.GetBox();
-                MixerEdge = FVector(Box.Min.X, Box.GetCenter().Y, Box.Min.Z + 1.);
-                MixerTop = FVector(Box.Max.X, Box.GetCenter().Y, Box.Max.Z);
+                if (!MixerEdge.IsSet())
+                {
+                    MixerEdge = FVector(Box.Min.X, Box.GetCenter().Y, Box.Min.Z + 1.);
+                    MixerTop = FVector(Box.Max.X, Box.GetCenter().Y, Box.Max.Z);
+                }
+                if (!HardwareUnits[static_cast<int32>(BoothConsoleMath::EHardwareUnit::CenterMixer)].bValid)
+                    RecordHardware(BoothConsoleMath::EHardwareUnit::CenterMixer);
             }
-            if (Asset && Asset->GetFName() == Player)
+            else if (AssetName == Player)
             {
                 const int32 Side = It->ActorHasTag(TEXT("P2")) ? 0 : (It->ActorHasTag(TEXT("P3")) ? 1 : -1);
                 if (Side >= 0)
                 {
                     const FBox Box = Gear->Bounds.GetBox();
-                    PlayerAnchor[Side] = FVector(Box.Max.X - 2., Box.GetCenter().Y, Box.Max.Z);
+                    if (!PlayerAnchor[Side].IsSet())
+                        PlayerAnchor[Side] = FVector(Box.Max.X - 2., Box.GetCenter().Y, Box.Max.Z);
+                    const auto UnitId = Side == 0 ? BoothConsoleMath::EHardwareUnit::LeftCdj
+                                                  : BoothConsoleMath::EHardwareUnit::RightCdj;
+                    if (!HardwareUnits[static_cast<int32>(UnitId)].bValid)
+                        RecordHardware(UnitId);
+                }
+                else if (It->ActorHasTag(TEXT("P1")) && !HasRecord(0))
+                {
+                    if (!HardwareUnits[static_cast<int32>(BoothConsoleMath::EHardwareUnit::OuterLeftCdj)].bValid)
+                        RecordHardware(BoothConsoleMath::EHardwareUnit::OuterLeftCdj);
+                }
+                else if (It->ActorHasTag(TEXT("P4")) && !HasRecord(3))
+                {
+                    if (!HardwareUnits[static_cast<int32>(BoothConsoleMath::EHardwareUnit::OuterRightCdj)].bValid)
+                        RecordHardware(BoothConsoleMath::EHardwareUnit::OuterRightCdj);
                 }
             }
-            if (Asset && Asset->GetFName() == Unit)
+            else if (AssetName == Unit)
             {
                 const FBox Bounds = Gear->Bounds.GetBox();
-                RollAnchor = FVector(Bounds.Max.X - 3., Bounds.GetCenter().Y, Bounds.Max.Z);
-                UE_LOG(LogBooth, Display, TEXT("Roll hint at %s"), *RollAnchor.GetValue().ToString());
+                if (!RollAnchor.IsSet())
+                {
+                    RollAnchor = FVector(Bounds.Max.X - 3., Bounds.GetCenter().Y, Bounds.Max.Z);
+                    UE_LOG(LogBooth, Display, TEXT("Roll hint at %s"), *RollAnchor.GetValue().ToString());
+                }
+                if (!HardwareUnits[static_cast<int32>(BoothConsoleMath::EHardwareUnit::RmxFx)].bValid)
+                    RecordHardware(BoothConsoleMath::EHardwareUnit::RmxFx);
             }
         }
         int32 N = -1;
@@ -361,12 +398,18 @@ void ABoothScreens::BeginPlay()
             continue;
         UStaticMeshComponent* C = It->GetStaticMeshComponent();
         FPlayerFace& F = Faces[N];
+        const int32 HardwareIdx = N == 1   ? static_cast<int32>(BoothConsoleMath::EHardwareUnit::LeftCdj)
+                                  : N == 2 ? static_cast<int32>(BoothConsoleMath::EHardwareUnit::RightCdj)
+                                  : N == 0 ? static_cast<int32>(BoothConsoleMath::EHardwareUnit::OuterLeftCdj)
+                                           : static_cast<int32>(BoothConsoleMath::EHardwareUnit::OuterRightCdj);
         for (FName Slot : C->GetMaterialSlotNames())
         {
             const FString S = Slot.ToString();
             const bool bJog = S.Contains(TEXT("JOGSCREEN"));
             if (!bJog && !S.Contains(TEXT("SCREEN")))
                 continue;
+            if (!bJog && !HardwareUnits[HardwareIdx].ScreenMesh.IsValid())
+                HardwareUnits[HardwareIdx].ScreenMesh = C;
             if (UMaterialInterface* M = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Fx/M_Screen.M_Screen")))
             {
                 UMaterialInstanceDynamic* D = UMaterialInstanceDynamic::Create(M, this);
@@ -385,10 +428,13 @@ void ABoothScreens::BeginPlay()
             F.Wheel = C;
             F.WheelRest = C->GetComponentTransform();
             F.WheelMid = C->GetStaticMesh()->GetBoundingBox().GetCenter();
+            HardwareUnits[HardwareIdx].JogWheelMesh = C;
         }
     }
-    UE_LOG(LogBooth, Display, TEXT("Deck hints left %d right %d mixer %d"), int32(PlayerAnchor[0].IsSet()),
-           int32(PlayerAnchor[1].IsSet()), int32(MixerEdge.IsSet()));
+    RebuildConsoleSurfaces();
+    UE_LOG(LogBooth, Display, TEXT("Deck hints left %d right %d mixer %d rmx %d"), int32(PlayerAnchor[0].IsSet()),
+           int32(PlayerAnchor[1].IsSet()), int32(MixerEdge.IsSet()),
+           int32(HardwareUnits[static_cast<int32>(BoothConsoleMath::EHardwareUnit::RmxFx)].bValid));
     // An unused deck still has a powered standby LCD. Render once,
     // without polling or allocating new targets in the tick path.
     for (int32 I = 0; I < Faces.Num(); ++I)
@@ -992,3 +1038,146 @@ void ABoothScreens::Tick(float Dt)
     Draw(F, Master + Turn, bGo[Turn]);
     DrawJog(F, bGo[Turn]);
 }
+
+static BoothConsoleMath::FVec3 ToMathVec(const FVector& V)
+{
+    return {V.X, V.Y, V.Z};
+}
+
+static void GetTransformedLocalCorners(const FTransform& Xform, const FBox& LocalBox, BoothConsoleMath::FVec3 Out[8])
+{
+    const FVector L[8] = {
+        FVector(LocalBox.Min.X, LocalBox.Min.Y, LocalBox.Min.Z),
+        FVector(LocalBox.Max.X, LocalBox.Min.Y, LocalBox.Min.Z),
+        FVector(LocalBox.Min.X, LocalBox.Max.Y, LocalBox.Min.Z),
+        FVector(LocalBox.Max.X, LocalBox.Max.Y, LocalBox.Min.Z),
+        FVector(LocalBox.Min.X, LocalBox.Min.Y, LocalBox.Max.Z),
+        FVector(LocalBox.Max.X, LocalBox.Min.Y, LocalBox.Max.Z),
+        FVector(LocalBox.Min.X, LocalBox.Max.Y, LocalBox.Max.Z),
+        FVector(LocalBox.Max.X, LocalBox.Max.Y, LocalBox.Max.Z),
+    };
+    for (int32 I = 0; I < 8; ++I)
+        Out[I] = ToMathVec(Xform.TransformPosition(L[I]));
+}
+
+void ABoothScreens::RebuildConsoleSurfaces()
+{
+    using namespace BoothConsoleMath;
+
+    const FBoothHardwareUnit& Left = HardwareUnits[static_cast<int32>(EHardwareUnit::LeftCdj)];
+    const FBoothHardwareUnit& Right = HardwareUnits[static_cast<int32>(EHardwareUnit::RightCdj)];
+    const FBoothHardwareUnit& Mixer = HardwareUnits[static_cast<int32>(EHardwareUnit::CenterMixer)];
+
+    ConsoleFrame = BuildBoothFrame(Left.bValid, Left.bValid ? ToMathVec(Left.WorldBounds.GetCenter()) : FVec3{},
+                                   Right.bValid, Right.bValid ? ToMathVec(Right.WorldBounds.GetCenter()) : FVec3{},
+                                   Mixer.bValid, Mixer.bValid ? ToMathVec(Mixer.WorldBounds.GetCenter()) : FVec3{});
+
+    ConsoleUnionBounds = FBox(ForceInit);
+    for (int32 I = 0; I < static_cast<int32>(EHardwareUnit::Count); ++I)
+    {
+        FBoothHardwareUnit& H = HardwareUnits[I];
+        if (!H.bValid)
+            continue;
+        if (UStaticMeshComponent* Comp = H.Mesh.Get())
+        {
+            H.WorldTransform = Comp->GetComponentTransform();
+            H.WorldBounds = Comp->Bounds.GetBox();
+            if (const UStaticMesh* M = Comp->GetStaticMesh())
+                H.LocalBounds = M->GetBoundingBox();
+        }
+        FVec3 Corners[8];
+        GetTransformedLocalCorners(H.WorldTransform, H.LocalBounds, Corners);
+        const FVec3 Axes[3] = {
+            ToMathVec(H.WorldTransform.GetUnitAxis(EAxis::X)),
+            ToMathVec(H.WorldTransform.GetUnitAxis(EAxis::Y)),
+            ToMathVec(H.WorldTransform.GetUnitAxis(EAxis::Z)),
+        };
+        H.Surface = BuildUnitSurfaceFromCorners(static_cast<EHardwareUnit>(I), Corners, Axes, ConsoleFrame,
+                                                HardwareAdjust[I]);
+
+        // Anchor CDJ 2-zone jog wheel directly to F.Wheel's actual world component bounds
+        if (UStaticMeshComponent* WheelComp = H.JogWheelMesh.Get())
+        {
+            if (const UStaticMesh* WheelMesh = WheelComp->GetStaticMesh())
+            {
+                const int32 FaceIdx = (I == static_cast<int32>(EHardwareUnit::LeftCdj))    ? 1
+                                      : (I == static_cast<int32>(EHardwareUnit::RightCdj)) ? 2
+                                                                                           : -1;
+                const FTransform WheelXform =
+                    (FaceIdx >= 0 && Faces.IsValidIndex(FaceIdx) && Faces[FaceIdx].Wheel == WheelComp)
+                        ? Faces[FaceIdx].WheelRest
+                        : WheelComp->GetComponentTransform();
+                FVec3 WheelCorners[8];
+                GetTransformedLocalCorners(WheelXform, WheelMesh->GetBoundingBox(), WheelCorners);
+                AttachJogWheelAnchor(H.Surface, WheelCorners);
+            }
+        }
+
+        // Union of core console units (P2 + BostromMixer + P3 + BostromFX)
+        if (I <= static_cast<int32>(EHardwareUnit::RmxFx) && H.WorldBounds.IsValid)
+            ConsoleUnionBounds += H.WorldBounds;
+    }
+}
+
+const BoothConsoleMath::FUnitSurface* ABoothScreens::GetUnitSurface(BoothConsoleMath::EHardwareUnit Unit) const
+{
+    const int32 Idx = static_cast<int32>(Unit);
+    if (Idx < 0 || Idx >= static_cast<int32>(BoothConsoleMath::EHardwareUnit::Count))
+        return nullptr;
+    return HardwareUnits[Idx].bValid && HardwareUnits[Idx].Surface.bValid ? &HardwareUnits[Idx].Surface : nullptr;
+}
+
+FBox ABoothScreens::GetFocusBounds(BoothConsoleMath::EConsoleFocus Focus) const
+{
+    using namespace BoothConsoleMath;
+    auto UnitBox = [&](EHardwareUnit U) -> FBox {
+        const FBoothHardwareUnit& H = HardwareUnits[static_cast<int32>(U)];
+        return (H.bValid && H.WorldBounds.IsValid) ? H.WorldBounds : FBox(ForceInit);
+    };
+    FBox Out(ForceInit);
+    switch (Focus)
+    {
+    case EConsoleFocus::LeftCdj:
+        Out = UnitBox(EHardwareUnit::LeftCdj);
+        break;
+    case EConsoleFocus::CenterMixer:
+        Out = UnitBox(EHardwareUnit::CenterMixer);
+        break;
+    case EConsoleFocus::RightCdj:
+        Out = UnitBox(EHardwareUnit::RightCdj);
+        break;
+    case EConsoleFocus::RmxFx:
+        Out = UnitBox(EHardwareUnit::RmxFx);
+        break;
+    case EConsoleFocus::FullConsole:
+    default:
+        Out = ConsoleUnionBounds;
+        break;
+    }
+    return Out.IsValid ? Out : ConsoleUnionBounds;
+}
+
+static FAutoConsoleCommandWithWorldAndArgs GConsoleAxisCmd(
+    TEXT("Booth.ConsoleAxis"),
+    TEXT("Booth.ConsoleAxis <unit 0..5> <swapUV 0|1> <flipU 0|1> <flipV 0|1> [planeOffsetCm] [marginU] [marginV]"),
+    FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World) {
+        ABoothScreens* Sc = ABoothScreens::Get(World);
+        if (!Sc || Args.Num() < 4)
+            return;
+        const int32 Idx = FCString::Atoi(*Args[0]);
+        if (Idx < 0 || Idx >= static_cast<int32>(BoothConsoleMath::EHardwareUnit::Count))
+            return;
+        BoothConsoleMath::FAxisAdjust& A = Sc->HardwareAdjust[Idx];
+        A.bSwapUV = FCString::Atoi(*Args[1]) != 0;
+        A.bFlipU = FCString::Atoi(*Args[2]) != 0;
+        A.bFlipV = FCString::Atoi(*Args[3]) != 0;
+        if (Args.Num() > 4)
+            A.PlaneOffsetCm = FCString::Atod(*Args[4]);
+        if (Args.Num() > 5)
+            A.MarginU = FCString::Atod(*Args[5]);
+        if (Args.Num() > 6)
+            A.MarginV = FCString::Atod(*Args[6]);
+        Sc->RebuildConsoleSurfaces();
+        UE_LOG(LogBooth, Display, TEXT("ConsoleAxis[%d]: swap=%d flipU=%d flipV=%d off=%.2f mU=%.3f mV=%.3f"), Idx,
+               int32(A.bSwapUV), int32(A.bFlipU), int32(A.bFlipV), A.PlaneOffsetCm, A.MarginU, A.MarginV);
+    }));

@@ -155,6 +155,17 @@ void ABoothPlayer::SetBentIn(bool bOn)
         }
         if (UCharacterMovementComponent* M = GetCharacterMovement())
             M->StopMovementImmediately();
+        if (!bBentIn)
+        {
+            ConsoleFocus = BoothConsoleMath::EConsoleFocus::FullConsole;
+            FocusPan = FVector2D::ZeroVector;
+            bFocusCamPrimed = false;
+        }
+    }
+    else if (bBentIn)
+    {
+        if (FBoothMenu* Menu = ABoothHud::Menu(this))
+            Menu->CancelAllHolds();
     }
     bBentIn = bOn;
 }
@@ -162,6 +173,38 @@ void ABoothPlayer::SetBentIn(bool bOn)
 void ABoothPlayer::ToggleBentIn()
 {
     SetBentIn(!bBentIn);
+}
+
+void ABoothPlayer::SetConsoleFocus(BoothConsoleMath::EConsoleFocus Focus)
+{
+    ConsoleFocus = Focus;
+    FocusPan = FVector2D::ZeroVector;
+    ABoothHud::Tell(FString::Printf(TEXT("View: %s"), UTF8_TO_TCHAR(BoothConsoleMath::ConsoleFocusLabel(Focus))),
+                    1.5f);
+}
+
+void ABoothPlayer::CycleConsoleFocus(int32 Delta)
+{
+    const int32 Count = static_cast<int32>(BoothConsoleMath::EConsoleFocus::Count);
+    int32 Next = (static_cast<int32>(ConsoleFocus) + Delta) % Count;
+    if (Next < 0)
+        Next += Count;
+    // Skip RMX-1000 preset when a venue has no BostromFX mesh captured
+    if (Next == static_cast<int32>(BoothConsoleMath::EConsoleFocus::RmxFx))
+    {
+        const ABoothScreens* Sc = ABoothScreens::Get(this);
+        if (!Sc || !Sc->GetUnitSurface(BoothConsoleMath::EHardwareUnit::RmxFx))
+        {
+            Next = (Next + (Delta >= 0 ? 1 : Count - 1)) % Count;
+        }
+    }
+    SetConsoleFocus(static_cast<BoothConsoleMath::EConsoleFocus>(Next));
+}
+
+void ABoothPlayer::AddFocusPan(FVector2D DeltaNorm)
+{
+    FocusPan.X = FMath::Clamp(FocusPan.X - DeltaNorm.X * 1.15, -0.35, 0.35);
+    FocusPan.Y = FMath::Clamp(FocusPan.Y - DeltaNorm.Y * 1.15, -0.35, 0.35);
 }
 
 void ABoothPlayer::DoMove(const FInputActionValue& V)
@@ -332,12 +375,14 @@ void ABoothPlayer::Tick(float Dt)
     const APlayerController* PC = Cast<APlayerController>(GetController());
     const bool bInPlayerView = PC && PC->GetViewTarget() == this && !Waiting();
     const FVector Right = FRotationMatrix(FRotator(0, GetControlRotation().Yaw, 0)).GetUnitAxis(EAxis::Y);
-    Footsteps.Step(float(P.X - Previous.X), float(P.Y - Previous.Y), float(P.Z), float(Right.X), float(Right.Y),
-                   GetCharacterMovement()->IsMovingOnGround(), bInPlayerView && !Previous.IsZero(),
-                   ABoothShow::Flashing(), Dt);
+    const bool bDisableSway = bBentIn || BendAlpha > 0.01f;
+    Footsteps.Step(bDisableSway ? 0.f : float(P.X - Previous.X), bDisableSway ? 0.f : float(P.Y - Previous.Y),
+                   float(P.Z), float(Right.X), float(Right.Y), GetCharacterMovement()->IsMovingOnGround(),
+                   !bDisableSway && bInPlayerView && !Previous.IsZero(), ABoothShow::Flashing(), Dt);
     const AShotsTable* T = AShotsTable::Get(this);
-    const float Dr = T ? T->Drunk : 0, Back = T ? T->HeadTilt : 0;
-    // drunk: the room leans and drifts, slowly, more with every shot
+    const float SwayScale = FMath::Clamp(1.f - BendAlpha, 0.f, 1.f);
+    const float Dr = (T ? T->Drunk : 0.f) * SwayScale, Back = (T ? T->HeadTilt : 0.f) * SwayScale;
+    // drunk: the room leans and drifts, slowly, more with every shot (disabled while bent into console)
     Sway += Dt * (.55f + .25f * Dr);
     const float S1 = FMath::Sin(Sway * 1.0f), S2 = FMath::Sin(Sway * 1.73f + 1.1f),
                 S3 = FMath::Sin(Sway * .61f + 2.3f), L = Dr * (.35f + .65f * Dr);
@@ -382,33 +427,82 @@ void ABoothPlayer::Tick(float Dt)
         FQuat(FRotator(0, 0, L * (5.5f * S1 + 1.5f * S2) + Footsteps.Roll + Shake.Tilt * .1f));
 
     if (bBentIn && Waiting())
-        bBentIn = false;
+        SetBentIn(false);
     BendAlpha = FMath::FInterpTo(BendAlpha, bBentIn ? 1.f : 0.f, Dt, 10.f);
     if (BendAlpha > 0.001f)
     {
-        FVector Focus = FVector(28.0, 0.0, 100.0);
+        double Aspect = 16.0 / 9.0;
+        if (UGameViewportClient* V = GetWorld() ? GetWorld()->GetGameViewport() : nullptr)
+        {
+            FVector2D ViewSize;
+            V->GetViewportSize(ViewSize);
+            if (ViewSize.X > 1.0 && ViewSize.Y > 1.0)
+                Aspect = ViewSize.X / ViewSize.Y;
+        }
+
+        FVector GoalLoc = StandLoc;
+        FQuat GoalRot = StandRot;
+        float GoalFov = 76.f;
         if (const ABoothScreens* Sc = ABoothScreens::Get(this))
         {
-            if (!Sc->MixerTop.IsZero())
-                Focus = Sc->MixerTop;
-            else if (Sc->PlayerAnchor[0].IsSet() && Sc->PlayerAnchor[1].IsSet())
-                Focus = (*Sc->PlayerAnchor[0] + *Sc->PlayerAnchor[1]) * 0.5;
-            else if (Sc->MixerEdge.IsSet())
-                Focus = *Sc->MixerEdge;
+            const FBox FocusBox = Sc->GetFocusBounds(ConsoleFocus);
+            if (FocusBox.IsValid)
+            {
+                BoothConsoleMath::FBox3 MathBox;
+                MathBox.Expand({FocusBox.Min.X, FocusBox.Min.Y, FocusBox.Min.Z});
+                MathBox.Expand({FocusBox.Max.X, FocusBox.Max.Y, FocusBox.Max.Z});
+                const BoothConsoleMath::FCameraPreset Preset = BoothConsoleMath::ComputeCameraPreset(
+                    MathBox, Sc->ConsoleFrame, ConsoleFocus, 76.0, Aspect, FocusPan.X, FocusPan.Y);
+                if (Preset.bValid)
+                {
+                    GoalLoc = FVector(Preset.Location.X, Preset.Location.Y, Preset.Location.Z);
+                    const FVector Target(Preset.Target.X, Preset.Target.Y, Preset.Target.Z);
+                    GoalRot = (Target - GoalLoc).ToOrientationQuat();
+                    GoalFov = float(Preset.FovDeg);
+                }
+            }
+            else
+            {
+                FVector Focus = !Sc->MixerTop.IsZero()
+                                    ? Sc->MixerTop
+                                    : (Sc->PlayerAnchor[0].IsSet() && Sc->PlayerAnchor[1].IsSet()
+                                           ? (*Sc->PlayerAnchor[0] + *Sc->PlayerAnchor[1]) * 0.5
+                                           : (Sc->MixerEdge.IsSet() ? *Sc->MixerEdge
+                                                                    : (GetActorLocation() + GetActorForwardVector() * 45.0)));
+                const FVector Front(Sc->ConsoleFrame.Front.X, Sc->ConsoleFrame.Front.Y, Sc->ConsoleFrame.Front.Z);
+                const FVector Up(Sc->ConsoleFrame.Up.X, Sc->ConsoleFrame.Up.Y, Sc->ConsoleFrame.Up.Z);
+                GoalLoc = Focus + Front * 46.0 + Up * 56.0;
+                GoalRot = (Focus - GoalLoc).ToOrientationQuat();
+            }
         }
-        const FVector BentLoc = Focus + FVector(-46.0, 0.0, 56.0);
-        const FQuat BentRot = (Focus - BentLoc).ToOrientationQuat();
+
+        if (!bFocusCamPrimed)
+        {
+            FocusCamLoc = GoalLoc;
+            FocusCamRot = GoalRot;
+            FocusCamFov = GoalFov;
+            bFocusCamPrimed = true;
+        }
+        else
+        {
+            FocusCamLoc = FMath::VInterpTo(FocusCamLoc, GoalLoc, Dt, 10.f);
+            FocusCamRot = FMath::QInterpTo(FocusCamRot, GoalRot, Dt, 10.f);
+            FocusCamFov = FMath::FInterpTo(FocusCamFov, GoalFov, Dt, 10.f);
+        }
+
         const float Smooth = BendAlpha * BendAlpha * (3.f - 2.f * BendAlpha);
-        Camera->SetWorldLocation(FMath::Lerp(StandLoc, BentLoc, Smooth));
-        Camera->SetWorldRotation(FQuat::Slerp(StandRot, BentRot, Smooth));
+        Camera->SetWorldLocation(FMath::Lerp(StandLoc, FocusCamLoc, Smooth));
+        Camera->SetWorldRotation(FQuat::Slerp(StandRot, FocusCamRot, Smooth));
     }
     else
     {
+        bFocusCamPrimed = false;
+        FocusCamFov = 76.f;
         Camera->SetWorldLocation(StandLoc);
         Camera->SetWorldRotation(StandRot);
     }
     FlashReflection(Dt, PC && PC->GetViewTarget() == this);
-    ApplyLens(Dt, FMath::Lerp(88.f + L * 5.f * S3, 76.f, BendAlpha), bInPlayerView);
+    ApplyLens(Dt, FMath::Lerp(88.f + L * 5.f * S3, FocusCamFov, BendAlpha), bInPlayerView);
     if (ABoothDeck* D = ABoothDeck::Get(this)) // louder, drier monitors when you stand at the decks
         D->Audio->Monitor = FMath::GetMappedRangeValueClamped(FVector2D(90, 420), FVector2D(1, 0.12),
                                                               FVector::Dist2D(P, D->GetActorLocation()));
