@@ -36,6 +36,10 @@ public:
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Booth")
     float BassShake = 1; // the decks and the crowd both in view. BassShake: how much the bass moves your view, 0
                          // not at all. Also Booth.Shake
+    bool IsBentIn() const { return bBentIn; }
+    float GetBendAlpha() const { return BendAlpha; }
+    void SetBentIn(bool bOn);
+    void ToggleBentIn();
 private:
     UPROPERTY()
     TObjectPtr<UInputMappingContext> Map;
@@ -103,6 +107,8 @@ private:
     float Sway = 0;
     FBoothShake Shake;
     FVector Safe = FVector::ZeroVector;
+    bool bBentIn = false;
+    float BendAlpha = 0.f;
 };
 
 UCLASS()

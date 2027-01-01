@@ -43,6 +43,17 @@ public:
     FString Help; // what to press on the unit itself
     UPROPERTY(BlueprintReadOnly, Category = "Booth")
     int32 Heard = 0; // messages so far
+    // ---- MIDI Learn & user custom mappings (saved to MusicSettingsDir() / "controllers/user_custom.json")
+    void StartLearn(FName Action, int32 Deck);
+    void CancelLearn();
+    bool IsLearning() const { return !LearnAction.IsNone(); }
+    FName LearningAction() const { return LearnAction; }
+    int32 LearningDeck() const { return LearnDeck; }
+    FString LearnStatus() const;
+    bool SaveUserMap() const;
+    void ClearUserMap();
+    const TMap<int32, FMidiKnob>& UserBindings() const { return UserKnobs; }
+    FString DescribeBinding(FName Action, int32 Deck) const;
 private:
     struct FMap
     {
@@ -60,9 +71,14 @@ private:
     UPROPERTY()
     TObjectPtr<UMIDIDeviceOutputController> Out;
     TMap<int32, int32> High;
+    TMap<int32, FMidiKnob> UserKnobs;
+    FName LearnAction;
+    int32 LearnDeck = 0;
+    FString LastLearnNote;
     double LastScan = -100, LastHeard = 0;
     int8 Lit[2][2] = {{-1, -1}, {-1, -1}};
     bool bFirst = true;
     void ReadMaps();
+    void ReadMapsFromDir(const FString& Dir, bool bUserDir);
     void Act(const FMidiKnob& K, float V, int32 Raw);
 };

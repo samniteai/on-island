@@ -956,6 +956,11 @@ void FBoothMenu::Enter(int32 D)
     const FCrateSong& S = FBoothCrate::Get().Songs[Rows()[Row]];
     if (B->Mode == 1)
     {
+        if (D < 0 && ConsoleUI.PendingLoadDeck >= 0)
+        {
+            D = ConsoleUI.PendingLoadDeck;
+            ConsoleUI.PendingLoadDeck = -1;
+        }
         if (D < 0)
             D = B->Audio->Deck[1 - B->Audio->Lead].bRun ? -1 : 1 - B->Audio->Lead;
         if (D < 0 || (B->Audio->Deck[D].Reaches() > .1f && B->Audio->Lead == D))
@@ -1038,7 +1043,8 @@ void FBoothMenu::Go()
 {
     if (FBoothCrate::Checking() || Going >= 0)
         return;
-    Mode = 0;
+    FBoothSettings::Get().Load();
+    Mode = FBoothSettings::Get().Data.MixMode;
     Next_ = Arcade.Elsewhere(Hud.Get());
     if (!Next_.IsNone())
     {
@@ -1084,6 +1090,13 @@ static int32 RollPadButton(const FKey& K)
 
 bool FBoothMenu::HandleKeyUpEvent(FSlateApplication&, const FKeyEvent& E)
 {
+    if (bCueKeyHeld && E.GetKey() == EKeys::C && Hud.IsValid())
+    {
+        bCueKeyHeld = false;
+        if (ABoothDeck* D = ABoothDeck::Get(Hud.Get()))
+            D->Cue(CueKeyDeck, false);
+        return true;
+    }
     const int32 J = RollPadButton(E.GetKey());
     if (J >= 6 && Hud.IsValid())
         if (ABoothDeck* D = ABoothDeck::Get(Hud.Get()))
@@ -1101,10 +1114,22 @@ bool FBoothMenu::HandleKeyDownEvent(FSlateApplication&, const FKeyEvent& E)
     if (Going >= 0 || bIslandPicking)
         return true;
     const FKey K = E.GetKey() == EKeys::Gamepad_Special_Right ? EKeys::Escape : E.GetKey();
+    if (SettingsUI.bOpen)
+    {
+        if (!E.IsRepeat())
+            SettingsUI.HandleKeyDown(Hud.Get(), K, E.IsShiftDown());
+        return true;
+    }
     if (bAsk)
     {
         if (E.IsRepeat())
             return true;
+        if (K == EKeys::O)
+        {
+            Ask(false);
+            OpenSettings();
+            return true;
+        }
         if (K == EKeys::Escape || K == EKeys::Gamepad_FaceButton_Right)
             Ask(false);
         else if (K == EKeys::Left || K == EKeys::Up || K == EKeys::A || K == EKeys::Gamepad_DPad_Left ||
@@ -1138,6 +1163,12 @@ bool FBoothMenu::HandleKeyDownEvent(FSlateApplication&, const FKeyEvent& E)
 #endif
     if (Starting())
     {
+        if (K == EKeys::O)
+        {
+            if (!E.IsRepeat())
+                OpenSettings();
+            return true;
+        }
         if (K == EKeys::I && Arcade.Page == 0)
         {
             if (!E.IsRepeat())
@@ -1198,6 +1229,186 @@ bool FBoothMenu::HandleKeyDownEvent(FSlateApplication&, const FKeyEvent& E)
     }
     if (!bOpen)
     {
+        if (K == EKeys::O && !E.IsRepeat())
+        {
+            OpenSettings();
+            return true;
+        }
+        ABoothDeck* Deck = ABoothDeck::Get(Hud.Get());
+        ABoothPlayer* Player =
+            Hud.IsValid() ? Cast<ABoothPlayer>(UGameplayStatics::GetPlayerPawn(Hud.Get(), 0)) : nullptr;
+        const bool bManual = Deck && Deck->Mode == 1;
+        const bool bBent = Player && Player->IsBentIn();
+
+        // Manual Mix: F bends into / stands up from the DJ console; ESC stands up first if bent in
+        if (bManual && K == EKeys::F && !E.IsRepeat())
+        {
+            if (Player)
+                Player->ToggleBentIn();
+            return true;
+        }
+        if (bBent && K == EKeys::Escape && !E.IsRepeat())
+        {
+            if (Player)
+                Player->SetBentIn(false);
+            return true;
+        }
+
+        // Manual Mix ergonomic keyboard shortcuts (non-colliding with WASD when standing)
+        if (bManual && Deck && Deck->Audio && !bQueue)
+        {
+            const int32 D = Deck->ActiveDeck & 1;
+            const bool bShift = E.IsShiftDown();
+            if (!E.IsRepeat())
+            {
+                if (bBent && K == EKeys::Q)
+                {
+                    Deck->ActiveDeck = 1 - D;
+                    ABoothHud::Tell(FString::Printf(TEXT("Active Deck: Deck %d"), Deck->ActiveDeck + 1), 2.f);
+                    return true;
+                }
+                if (K == EKeys::P || (bBent && K == EKeys::SpaceBar))
+                {
+                    Deck->Touched();
+                    Deck->Play(D);
+                    return true;
+                }
+                if (K == EKeys::C)
+                {
+                    Deck->Touched();
+                    Deck->Cue(D, true);
+                    bCueKeyHeld = true;
+                    CueKeyDeck = D;
+                    return true;
+                }
+                if (K == EKeys::Y)
+                {
+                    Deck->Touched();
+                    Deck->Sync(D);
+                    return true;
+                }
+                if (K == EKeys::L)
+                {
+                    Deck->LoopToggle(D);
+                    return true;
+                }
+                if (K == EKeys::LeftBracket)
+                {
+                    Deck->LoopHalve(D);
+                    return true;
+                }
+                if (K == EKeys::RightBracket)
+                {
+                    Deck->LoopDouble(D);
+                    return true;
+                }
+                if (K == EKeys::I)
+                {
+                    Deck->LoopIn(D);
+                    return true;
+                }
+                if (K == EKeys::J)
+                {
+                    Deck->LoopOut(D);
+                    return true;
+                }
+                if (K == EKeys::H)
+                {
+                    Deck->SetCuePfl(D, !Deck->Audio->Deck[D].bCuePfl.load());
+                    return true;
+                }
+                if (K == EKeys::M)
+                {
+                    Deck->SetKeyLock(D, !Deck->Audio->Deck[D].bKeyLock.load());
+                    return true;
+                }
+                if (K == EKeys::G)
+                {
+                    Deck->SetSlip(D, !Deck->Audio->Deck[D].bSlipMode.load());
+                    return true;
+                }
+                if (K == EKeys::U)
+                {
+                    Deck->SetQuantize(D, !Deck->bQuantize[D]);
+                    return true;
+                }
+                if (K == EKeys::B)
+                {
+                    Deck->ToggleBeatFx();
+                    return true;
+                }
+                if (K == EKeys::Zero)
+                {
+                    Deck->Turn(D, "filter", 0.5f);
+                    return true;
+                }
+                if (bBent && K == EKeys::Left)
+                {
+                    Deck->Beatjump(D, -Deck->BeatjumpBeats[D]);
+                    return true;
+                }
+                if (bBent && K == EKeys::Right)
+                {
+                    Deck->Beatjump(D, Deck->BeatjumpBeats[D]);
+                    return true;
+                }
+                if (bBent && K == EKeys::Z)
+                {
+                    Deck->SetEqKill(D, 0, !Deck->Audio->Deck[D].bKillLow.load());
+                    return true;
+                }
+                if (bBent && K == EKeys::X)
+                {
+                    Deck->SetEqKill(D, 1, !Deck->Audio->Deck[D].bKillMid.load());
+                    return true;
+                }
+                if (bBent && K == EKeys::V)
+                {
+                    Deck->SetEqKill(D, 2, !Deck->Audio->Deck[D].bKillHigh.load());
+                    return true;
+                }
+                // Hot Cues 1-8 via F1-F8 (always in Manual Mix) or 1-8 (when bent in)
+                static const FKey FKeys[8] = {EKeys::F1, EKeys::F2, EKeys::F3, EKeys::F4,
+                                              EKeys::F5, EKeys::F6, EKeys::F7, EKeys::F8};
+                static const FKey NKeys[8] = {EKeys::One,  EKeys::Two, EKeys::Three, EKeys::Four,
+                                              EKeys::Five, EKeys::Six, EKeys::Seven, EKeys::Eight};
+                for (int32 Slot = 0; Slot < 8; ++Slot)
+                {
+                    if (K == FKeys[Slot] || (bBent && K == NKeys[Slot]))
+                    {
+                        if (bShift)
+                            Deck->ClearHotCue(D, Slot);
+                        else
+                            Deck->TriggerHotCue(D, Slot);
+                        return true;
+                    }
+                }
+            }
+            // Repeat-friendly nudge & Color FX sweep
+            if (K == EKeys::Comma)
+            {
+                Deck->Jog(D, -0.04f, false);
+                return true;
+            }
+            if (K == EKeys::Period)
+            {
+                Deck->Jog(D, 0.04f, false);
+                return true;
+            }
+            if (K == EKeys::Hyphen)
+            {
+                const float Cur = Deck->Audio->Deck[D].Color.load() * 0.5f + 0.5f;
+                Deck->Turn(D, "filter", FMath::Clamp(Cur - 0.06f, 0.f, 1.f));
+                return true;
+            }
+            if (K == EKeys::Equals)
+            {
+                const float Cur = Deck->Audio->Deck[D].Color.load() * 0.5f + 0.5f;
+                Deck->Turn(D, "filter", FMath::Clamp(Cur + 0.06f, 0.f, 1.f));
+                return true;
+            }
+        }
+
         if (K == EKeys::F)
         {
             if (!E.IsRepeat())
@@ -1480,20 +1691,68 @@ void FBoothMenu::Tick(const float Dt, FSlateApplication& App, TSharedRef<ICursor
         PC->SetInputMode(FInputModeGameOnly()); // raw mouse deltas, independent of desktop origin
 }
 
+bool FBoothMenu::HandleMouseButtonDoubleClickEvent(FSlateApplication&, const FPointerEvent& E)
+{
+    if (!Mine() || E.GetEffectingButton() != EKeys::LeftMouseButton)
+        return false;
+    if (ConsoleUI.bVisible && !bOpen && !bAsk && !SettingsUI.bOpen)
+    {
+        PointerFrame = MAX_uint64;
+        TGuardValue<const FPointerEvent*> Event(PointerEvent, &E);
+        const FVector2D M = Mouse();
+        if (M.X >= 0 && ConsoleUI.HandleMouseDown(Hud.Get(), M, false, E.IsShiftDown(), true))
+            return true;
+    }
+    return HandleMouseButtonDownEvent(FSlateApplication::Get(), E);
+}
+
 bool FBoothMenu::HandleMouseButtonDownEvent(FSlateApplication&, const FPointerEvent& E)
 {
-    if (!Mine() || E.GetEffectingButton() != EKeys::LeftMouseButton || (!Starting() && !Pointing()))
+    const bool bRight = E.GetEffectingButton() == EKeys::RightMouseButton;
+    const bool bLeft = E.GetEffectingButton() == EKeys::LeftMouseButton;
+    if (!Mine() || (!bLeft && !bRight) || (!Starting() && !Pointing()))
         return false;
-    bMenuPress = true;
     PointerFrame = MAX_uint64;
     TGuardValue<const FPointerEvent*> Event(PointerEvent, &E);
-    if (Mouse().X >= 0)
+    const FVector2D M = Mouse();
+    if (SettingsUI.bOpen)
+    {
+        bMenuPress = true;
+        if (bLeft && M.X >= 0)
+            SettingsUI.HandleMouseDown(Hud.Get(), M);
+        return true;
+    }
+    if (ConsoleUI.bVisible && !bOpen && !bAsk)
+    {
+        bMenuPress = true;
+        if (M.X >= 0 && ConsoleUI.HandleMouseDown(Hud.Get(), M, bRight, E.IsShiftDown(), false))
+            return true;
+        return true;
+    }
+    if (!bLeft)
+        return false;
+    bMenuPress = true;
+    if (M.X >= 0)
         Grab(true);
     return true; // even an outside press cannot bypass START or trigger a drink under an open menu
 }
 
 bool FBoothMenu::HandleMouseMoveEvent(FSlateApplication&, const FPointerEvent& E)
 {
+    if (Mine() && SettingsUI.bOpen)
+    {
+        PointerFrame = MAX_uint64;
+        TGuardValue<const FPointerEvent*> Event(PointerEvent, &E);
+        SettingsUI.HandleMouseMove(Hud.Get(), Mouse());
+        return false;
+    }
+    if (Mine() && ConsoleUI.bVisible && !bOpen && !bAsk)
+    {
+        PointerFrame = MAX_uint64;
+        TGuardValue<const FPointerEvent*> Event(PointerEvent, &E);
+        ConsoleUI.HandleMouseMove(Hud.Get(), Mouse());
+        return false;
+    }
     if (Drag && Mine())
     {
         TGuardValue<const FPointerEvent*> Event(PointerEvent, &E);
@@ -1504,6 +1763,19 @@ bool FBoothMenu::HandleMouseMoveEvent(FSlateApplication&, const FPointerEvent& E
 
 bool FBoothMenu::HandleMouseButtonUpEvent(FSlateApplication& App, const FPointerEvent& E)
 {
+    if (Mine() && SettingsUI.bOpen && E.GetEffectingButton() == EKeys::LeftMouseButton)
+    {
+        bMenuPress = false;
+        SettingsUI.HandleMouseUp(Hud.Get());
+        return true;
+    }
+    if (Mine() && ConsoleUI.bVisible && !bOpen && !bAsk &&
+        (E.GetEffectingButton() == EKeys::LeftMouseButton || E.GetEffectingButton() == EKeys::RightMouseButton))
+    {
+        bMenuPress = false;
+        ConsoleUI.HandleMouseUp(Hud.Get());
+        return true;
+    }
     if (E.GetEffectingButton() != EKeys::LeftMouseButton)
         return false;
     if (!bMenuPress && !Drag)
@@ -1641,6 +1913,8 @@ void FBoothMenu::Grab(bool bDown)
             FBoothCrate::Connect();
         else if (Do == EArcade::Quit)
             Ask(true);
+        else if (Do == EArcade::Settings)
+            OpenSettings();
         return;
     }
     for (int32 N = Spots.Num() - 1; N >= 0; --N)
@@ -1725,6 +1999,11 @@ void FBoothMenu::Grab(bool bDown)
                 Leave();
             else if (S.Kind == 16)
                 Ask(true);
+            else if (S.Kind == 19)
+            {
+                Ask(false);
+                OpenSettings();
+            }
             return; // 9 is a panel itself: nothing happens
         }
     if (bAsk)
@@ -1750,6 +2029,15 @@ bool FBoothMenu::HandleMouseWheelOrGestureEvent(FSlateApplication&, const FPoint
         Roll -= N;
         return N;
     }; // a trackpad sends many small moves: add them up
+    if (Mine() && SettingsUI.bOpen)
+        return true;
+    if (Mine() && ConsoleUI.bVisible && !bOpen && !bAsk)
+    {
+        PointerFrame = MAX_uint64;
+        TGuardValue<const FPointerEvent*> Event(PointerEvent, &W);
+        if (ConsoleUI.HandleWheel(Hud.Get(), Mouse(), D))
+            return true;
+    }
     if (Mine() && bAsk)
         return true;
     if (Mine() && Starting() && Arcade.Page == 1)
@@ -2975,6 +3263,25 @@ void FBoothMenu::DrawFade(float W, float H, float Dt)
     }
 }
 
+void FBoothMenu::OpenSettings()
+{
+    SettingsUI.Open(Hud.Get());
+}
+
+void FBoothMenu::DrawOverlay(float W, float H, float Dt)
+{
+    ABoothHud* P = Hud.Get();
+    if (!P)
+        return;
+    const ABoothPlayer* Player = Cast<ABoothPlayer>(UGameplayStatics::GetPlayerPawn(P, 0));
+    const float BendAlpha = Player ? Player->GetBendAlpha() : 0.f;
+    ConsoleUI.bVisible = Player && Player->IsBentIn() && !Starting() && !bOpen && !bAsk && !SettingsUI.bOpen;
+    if (BendAlpha > 0.02f && !Starting() && !bOpen && !bAsk && !SettingsUI.bOpen)
+        ConsoleUI.Draw(P, W, H, BendAlpha, Mouse());
+    if (SettingsUI.bOpen)
+        SettingsUI.Draw(P, W, H, Dt, Mouse());
+}
+
 void FBoothMenu::DrawAsk(float W, float H, float Dt)
 {
     AskShow += ((bAsk ? 1.f : 0.f) - AskShow) * FMath::Min(1.f, Dt * 18);
@@ -2985,11 +3292,20 @@ void FBoothMenu::DrawAsk(float W, float H, float Dt)
     const FVector2D M = Mouse();
     Arcade.Confirm(P->Paper(), AskShow, Starting(), bAsk && !M.Equals(LastAskMouse, 1), M, AskAt, Buttons);
     LastAskMouse = M;
+    const float U = FMath::Min(H / 1080.f, W / 1620.f);
+    const float SW = 240 * U, SH = 38 * U;
+    const float SX = W * 0.5f - SW * 0.5f;
+    const float SY = FMath::Max(Buttons[0].Max.Y, Buttons[1].Max.Y) + 56 * U;
+    const FBox2D SettingsBox(FVector2D(SX, SY), FVector2D(SX + SW, SY + SH));
+    const bool bOverSettings = SettingsBox.IsInside(M);
+    P->Box(SX, SY, SW, SH, Hex(bOverSettings ? 0x2558E0 : 0x1A1E30, 0.94f * AskShow), 6 * U);
+    P->Say(TEXT("O   SETTINGS"), SX + SW * 0.5f, SY + SH * 0.5f, 15 * U, Hex(0xF4F2FF, AskShow), true, 0.5f);
     if (bAsk)
     {
         Spots.Reset();
         for (int32 I = 0; I < 2; ++I)
             Spots.Add({Buttons[I], 13 + I, 0});
+        Spots.Add({SettingsBox, 19, 0});
     }
 }
 

@@ -269,6 +269,8 @@ EArcade FBoothVenues::Press(const UObject* W, FVector2D M, int32& Mode)
                 return EArcade::Connect;
             else if (H.Kind == 4)
                 return EArcade::Quit;
+            else if (H.Kind == 8)
+                return EArcade::Settings;
             break;
         }
     return EArcade::Nothing;
@@ -505,6 +507,7 @@ void FBoothVenues::Draw(const UObject* W, UCanvas* C, float A, FVector2D M, int3
             Hex(TEXT("ffb060"), A * .9f));
         Say(C, TEXT("WITH PHOTOSENSITIVE EPILEPSY. STOP IF YOU FEEL UNWELL."), Cx, H * .952f, 8 * P * .5f,
             Hex(TEXT("ffb060"), A * .9f));
+        Button(TEXT("SETTINGS"), Wd - 96 * P, 16 * P, 8 * P, 76 * P, 16 * P, false, Blue, 8, 0);
         Button(TEXT("QUIT"), Wd - 30 * P, 16 * P, 8 * P, 44 * P, 16 * P, false, Hex(TEXT("5c4c90")), 4, 0);
     }
     else

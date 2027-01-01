@@ -1,5 +1,6 @@
 #include "BoothMidi.h"
 #include "BoothDeck.h"
+#include "BoothFxRack.h"
 #include "BoothIntro.h"
 #include "BoothMenu.h"
 #include "BoothShots.h"
@@ -10,8 +11,10 @@
 #include "MIDIDeviceManager.h"
 #include "MIDIDeviceOutputController.h"
 #include "Misc/FileHelper.h"
+#include "Misc/Paths.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
+#include "Serialization/JsonWriter.h"
 
 void UBoothMidi::OnWorldBeginPlay(UWorld& W)
 {
@@ -36,7 +39,13 @@ void UBoothMidi::Deinitialize()
 void UBoothMidi::ReadMaps()
 {
     Maps.Reset();
-    const FString Dir = ABoothDeck::ShipDir() / TEXT("controllers");
+    UserKnobs.Reset();
+    ReadMapsFromDir(ABoothDeck::ShipDir() / TEXT("controllers"), false);
+    ReadMapsFromDir(ABoothDeck::MusicSettingsDir() / TEXT("controllers"), true);
+}
+
+void UBoothMidi::ReadMapsFromDir(const FString& Dir, bool bUserDir)
+{
     TArray<FString> Files;
     IFileManager::Get().FindFiles(Files, *(Dir / TEXT("*.json")), true, false);
     for (const FString& F : Files)
@@ -71,38 +80,116 @@ void UBoothMidi::ReadMaps()
         };
         Say(TEXT("hello"), M.Hello);
         Say(TEXT("bye"), M.Bye); // hands the mixer over to the game, and back to its owner afterwards
-        for (const auto& V : J->GetArrayField(TEXT("controls")))
+        const TArray<TSharedPtr<FJsonValue>>* Controls = nullptr;
+        if (J->TryGetArrayField(TEXT("controls"), Controls))
         {
-            const TSharedPtr<FJsonObject> O = V->AsObject();
-            if (!O)
-                continue;
-            FMidiKnob K;
-            K.Do = *O->GetStringField(TEXT("do"));
-            double N;
-            if (O->TryGetNumberField(TEXT("deck"), N))
-                K.Deck = FMath::Clamp(int32(N) - 1, 0, 1);
-            if (O->TryGetNumberField(TEXT("per_turn"), N) && N != 0)
-                K.Turn = 1 / N;
-            K.bRelative = O->HasField(TEXT("relative")) && O->GetBoolField(TEXT("relative"));
-            const TSharedPtr<FJsonValue> Main = O->TryGetField(TEXT("midi")), Fine = O->TryGetField(TEXT("fine"));
-            if (!Main)
-                continue;
-            K.Main = Code(Main);
-            M.Knobs.Add(K.Main, K);
-            if (Fine)
+            for (const auto& V : *Controls)
             {
-                FMidiKnob L = K;
-                L.bFine = true;
-                M.Knobs.Add(Code(Fine), L);
+                const TSharedPtr<FJsonObject> O = V->AsObject();
+                if (!O)
+                    continue;
+                FMidiKnob K;
+                K.Do = *O->GetStringField(TEXT("do"));
+                double N;
+                if (O->TryGetNumberField(TEXT("deck"), N))
+                    K.Deck = FMath::Clamp(int32(N) - 1, 0, 1);
+                if (O->TryGetNumberField(TEXT("per_turn"), N) && N != 0)
+                    K.Turn = 1 / N;
+                K.bRelative = O->HasField(TEXT("relative")) && O->GetBoolField(TEXT("relative"));
+                const TSharedPtr<FJsonValue> Main = O->TryGetField(TEXT("midi")),
+                                             Fine = O->TryGetField(TEXT("fine"));
+                if (!Main)
+                    continue;
+                K.Main = Code(Main);
+                M.Knobs.Add(K.Main, K);
+                if (bUserDir && F == TEXT("user_custom.json"))
+                    UserKnobs.Add(K.Main, K);
+                if (Fine)
+                {
+                    FMidiKnob L = K;
+                    L.bFine = true;
+                    M.Knobs.Add(Code(Fine), L);
+                }
+                if (K.Do == "play" && !M.Lamp[K.Deck][0])
+                    M.Lamp[K.Deck][0] = K.Main;
+                else if (K.Do == "cue" && !M.Lamp[K.Deck][1])
+                    M.Lamp[K.Deck][1] = K.Main;
             }
-            if (K.Do == "play" && !M.Lamp[K.Deck][0])
-                M.Lamp[K.Deck][0] = K.Main;
-            else if (K.Do == "cue" && !M.Lamp[K.Deck][1])
-                M.Lamp[K.Deck][1] = K.Main;
         }
         Maps.Add(M);
         UE_LOG(LogBooth, Display, TEXT("Controller file: %s, %d controls"), *M.Name, M.Knobs.Num());
     }
+}
+
+void UBoothMidi::StartLearn(FName Action, int32 Deck)
+{
+    LearnAction = Action;
+    LearnDeck = FMath::Clamp(Deck, 0, 1);
+    LastLearnNote = FString::Printf(TEXT("Move a MIDI control for %s (Deck %d)..."), *Action.ToString(), LearnDeck + 1);
+}
+
+void UBoothMidi::CancelLearn()
+{
+    LearnAction = NAME_None;
+    LastLearnNote.Reset();
+}
+
+FString UBoothMidi::LearnStatus() const
+{
+    return LastLearnNote;
+}
+
+bool UBoothMidi::SaveUserMap() const
+{
+    const FString Dir = ABoothDeck::MusicSettingsDir() / TEXT("controllers");
+    IFileManager::Get().MakeDirectory(*Dir, true);
+    TSharedPtr<FJsonObject> Root = MakeShared<FJsonObject>();
+    Root->SetStringField(TEXT("name"), TEXT("User Custom MIDI"));
+    TArray<TSharedPtr<FJsonValue>> MatchArr;
+    MatchArr.Add(MakeShared<FJsonValueString>(TEXT("")));
+    Root->SetArrayField(TEXT("match"), MatchArr);
+    TArray<TSharedPtr<FJsonValue>> Controls;
+    for (const auto& Pair : UserKnobs)
+    {
+        TSharedPtr<FJsonObject> Obj = MakeShared<FJsonObject>();
+        Obj->SetStringField(TEXT("do"), Pair.Value.Do.ToString());
+        Obj->SetNumberField(TEXT("deck"), Pair.Value.Deck + 1);
+        TArray<TSharedPtr<FJsonValue>> MidiPair;
+        MidiPair.Add(MakeShared<FJsonValueNumber>((Pair.Key >> 8) & 0xFF));
+        MidiPair.Add(MakeShared<FJsonValueNumber>(Pair.Key & 0x7F));
+        Obj->SetArrayField(TEXT("midi"), MidiPair);
+        Controls.Add(MakeShared<FJsonValueObject>(Obj));
+    }
+    Root->SetArrayField(TEXT("controls"), Controls);
+    FString OutStr;
+    TSharedRef<TJsonWriter<>> Writer = TJsonWriterFactory<>::Create(&OutStr);
+    if (!FJsonSerializer::Serialize(Root.ToSharedRef(), Writer))
+        return false;
+    return FFileHelper::SaveStringToFile(OutStr, *(Dir / TEXT("user_custom.json")));
+}
+
+void UBoothMidi::ClearUserMap()
+{
+    UserKnobs.Reset();
+    LearnAction = NAME_None;
+    LastLearnNote = TEXT("Cleared custom MIDI bindings.");
+    const FString File = ABoothDeck::MusicSettingsDir() / TEXT("controllers/user_custom.json");
+    IFileManager::Get().Delete(*File, false, true, true);
+}
+
+FString UBoothMidi::DescribeBinding(FName Action, int32 Deck) const
+{
+    for (const auto& Pair : UserKnobs)
+    {
+        if (Pair.Value.Do == Action && Pair.Value.Deck == Deck)
+        {
+            const int32 Status = (Pair.Key >> 8) & 0xFF;
+            const int32 Data = Pair.Key & 0x7F;
+            const TCHAR* Kind = (Status & 0xF0) == 0xB0 ? TEXT("CC") : TEXT("Note");
+            return FString::Printf(TEXT("Ch%d %s %d"), (Status & 0x0F) + 1, Kind, Data);
+        }
+    }
+    return TEXT("--");
 }
 
 FString UBoothMidi::Look()
@@ -214,15 +301,41 @@ void UBoothMidi::Feed(int32 Status, int32 A, int32 B)
 {
     ++Heard;
     LastHeard = FPlatformTime::Seconds();
-    if (!Maps.Num())
-        return;
-    const TMap<int32, FMidiKnob>& Knobs = Maps[FMath::Max(0, Using)].Knobs;
     if ((Status & 0xF0) == 0x80)
     {
         Status |= 0x10;
         B = 0;
     } // note off is the same as a note at zero
     const int32 Code = (Status << 8) | A;
+    if (!LearnAction.IsNone())
+    {
+        // Ignore Note Off (velocity 0) when learning so button press binds cleanly
+        if ((Status & 0xF0) == 0x90 && B == 0)
+            return;
+        FMidiKnob Learned;
+        Learned.Do = LearnAction;
+        Learned.Deck = LearnDeck;
+        Learned.Main = Code;
+        // Remove previous binding for this exact (Action, Deck)
+        for (auto It = UserKnobs.CreateIterator(); It; ++It)
+            if (It->Value.Do == LearnAction && It->Value.Deck == LearnDeck)
+                It.RemoveCurrent();
+        UserKnobs.Add(Code, Learned);
+        SaveUserMap();
+        LastLearnNote = FString::Printf(TEXT("Mapped %s (Deck %d) -> %s"), *LearnAction.ToString(), LearnDeck + 1,
+                                        *DescribeBinding(LearnAction, LearnDeck));
+        LearnAction = NAME_None;
+        return;
+    }
+    if (const FMidiKnob* UK = UserKnobs.Find(Code))
+    {
+        High.Add(Code, B);
+        Act(*UK, B / 127.f, B);
+        return;
+    }
+    if (!Maps.Num())
+        return;
+    const TMap<int32, FMidiKnob>& Knobs = Maps[FMath::Max(0, Using)].Knobs;
     const FMidiKnob* K = Knobs.Find(Code);
     if (!K)
         return;
@@ -317,5 +430,129 @@ void UBoothMidi::Act(const FMidiKnob& K, float V, int32 Raw)
     {
         B->Touched();
         B->Jog(K.Deck, (Raw - 64) * K.Turn, Do == "jog_top" && B->Audio->Deck[K.Deck].bHand);
+    }
+    else if (Do == "pfl")
+    {
+        if (bDown)
+            B->SetCuePfl(K.Deck, !B->Audio->Deck[K.Deck].bCuePfl.load());
+    }
+    else if (Do == "key_lock")
+    {
+        if (bDown)
+            B->SetKeyLock(K.Deck, !B->Audio->Deck[K.Deck].bKeyLock.load());
+    }
+    else if (Do == "slip")
+    {
+        if (bDown)
+            B->SetSlip(K.Deck, !B->Audio->Deck[K.Deck].bSlipMode.load());
+    }
+    else if (Do == "quantize")
+    {
+        if (bDown)
+            B->SetQuantize(K.Deck, !B->bQuantize[K.Deck]);
+    }
+    else if (Do == "loop_toggle")
+    {
+        if (bDown)
+            B->LoopToggle(K.Deck);
+    }
+    else if (Do == "loop_in")
+    {
+        if (bDown)
+            B->LoopIn(K.Deck);
+    }
+    else if (Do == "loop_out")
+    {
+        if (bDown)
+            B->LoopOut(K.Deck);
+    }
+    else if (Do == "loop_halve")
+    {
+        if (bDown)
+            B->LoopHalve(K.Deck);
+    }
+    else if (Do == "loop_double")
+    {
+        if (bDown)
+            B->LoopDouble(K.Deck);
+    }
+    else if (Do == "loop_roll")
+    {
+        B->LoopRoll(K.Deck, B->LoopBeats[K.Deck], bDown);
+    }
+    else if (Do == "beatjump_back")
+    {
+        if (bDown)
+            B->Beatjump(K.Deck, -B->BeatjumpBeats[K.Deck]);
+    }
+    else if (Do == "beatjump_fwd")
+    {
+        if (bDown)
+            B->Beatjump(K.Deck, B->BeatjumpBeats[K.Deck]);
+    }
+    else if (Do == "kill_low")
+    {
+        if (bDown)
+            B->SetEqKill(K.Deck, 0, !B->Audio->Deck[K.Deck].bKillLow.load());
+    }
+    else if (Do == "kill_mid")
+    {
+        if (bDown)
+            B->SetEqKill(K.Deck, 1, !B->Audio->Deck[K.Deck].bKillMid.load());
+    }
+    else if (Do == "kill_high")
+    {
+        if (bDown)
+            B->SetEqKill(K.Deck, 2, !B->Audio->Deck[K.Deck].bKillHigh.load());
+    }
+    else if (Do == "color_fx_mode")
+    {
+        if (bDown)
+            B->SetColorFxMode(K.Deck,
+                              (B->Audio->Deck[K.Deck].ColorFxMode.load() + 1) %
+                                  static_cast<int32>(BoothFxRack::EColorFxMode::Count));
+    }
+    else if (Do == "beat_fx_toggle")
+    {
+        if (bDown)
+            B->ToggleBeatFx();
+    }
+    else if (Do == "beat_fx_depth")
+    {
+        B->Audio->BeatFxDepth = FMath::Clamp(V, 0.f, 1.f);
+    }
+    else if (Do == "beat_fx_next")
+    {
+        if (bDown)
+            B->Audio->BeatFxType = (B->Audio->BeatFxType.load() + 1) %
+                                   static_cast<int32>(BoothFxRack::EBeatFxType::Count);
+    }
+    else if (Do == "beat_fx_div")
+    {
+        if (bDown)
+            B->Audio->BeatFxDivIdx = (B->Audio->BeatFxDivIdx.load() + 1) % BoothFxRack::NumBeatDivisions;
+    }
+    else if (Do == "cue_mix")
+    {
+        B->SetCueMix(V);
+    }
+    else if (Do == "cue_gain")
+    {
+        B->SetCueGain(V * 1.5f);
+    }
+    else if (Do == "split_cue")
+    {
+        if (bDown)
+            B->SetSplitCue(!B->Audio->bSplitCue.load());
+    }
+    else
+    {
+        const FString DoStr = Do.ToString();
+        if (DoStr.StartsWith(TEXT("hot_cue_")) && bDown)
+        {
+            const int32 Slot = FCString::Atoi(*DoStr.RightChop(8)) - 1;
+            if (Slot >= 0 && Slot < ABoothDeck::NumHotCues)
+                B->TriggerHotCue(K.Deck, Slot);
+        }
     }
 }

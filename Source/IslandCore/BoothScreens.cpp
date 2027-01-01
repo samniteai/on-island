@@ -4,7 +4,9 @@
 #include "Misc/FileHelper.h"
 #include "Misc/PackageName.h"
 #include "BoothDeck.h"
+#include "BoothFxRack.h"
 #include "BoothMenu.h"
+#include "BoothSettings.h"
 #include "IslandCore.h"
 #include "Async/Async.h"
 #include "CanvasItem.h"
@@ -596,6 +598,48 @@ void ABoothScreens::Draw(FPlayerFace& F, int32 Number, bool bPlaying)
                 T.Tri(FVector2D(X - 11 * U, Mid + Tall + 36 * U), FVector2D(X + 11 * U, Mid + Tall + 36 * U),
                       FVector2D(X, Mid + Tall + 14 * U), Amber);
         }
+        // Live DJ telemetry: active loop region, hot cue markers (A-H), and slip ghost playhead
+        const int32 DeckIdx = FMath::Clamp(Number - Master, 0, 1);
+        const ABoothDeck* LiveDeck = ABoothDeck::Get(this);
+        if (LiveDeck && LiveDeck->Audio)
+        {
+            const FBoothVoice& Voice = LiveDeck->Audio->Deck[DeckIdx];
+            if (Voice.bLoopActive.load() && S->SampleRate > 0)
+            {
+                const double InSec = Voice.LoopInFrame.load() / double(S->SampleRate);
+                const double OutSec = Voice.LoopOutFrame.load() / double(S->SampleRate);
+                const float LX0 = FMath::Clamp(Play + float(InSec - Now) * PerSec, 0.f, W);
+                const float LX1 = FMath::Clamp(Play + float(OutSec - Now) * PerSec, 0.f, W);
+                if (LX1 > LX0 + 1.f)
+                {
+                    const FLinearColor LoopCol =
+                        Voice.bLoopRoll.load() ? FLinearColor(0.85f, 0.25f, 0.95f, 0.26f)
+                                               : FLinearColor(0.12f, 0.85f, 0.35f, 0.24f);
+                    T.Box(LX0, Mid - Tall - 10 * U, LX1 - LX0, Tall * 2 + 20 * U, LoopCol);
+                }
+            }
+            for (int32 Slot = 0; Slot < ABoothDeck::NumHotCues; ++Slot)
+            {
+                const auto& HC = LiveDeck->HotCues[DeckIdx][Slot];
+                if (HC.TimeSec < 0.0)
+                    continue;
+                const float HX = Play + float(HC.TimeSec - Now) * PerSec;
+                if (HX > 0.f && HX < W)
+                {
+                    T.Box(HX - 1.5f * U, Mid - Tall - 24 * U, 3 * U, Tall * 2 + 48 * U, HC.Color * 0.75f);
+                    T.Tri(FVector2D(HX - 8 * U, Mid - Tall - 28 * U), FVector2D(HX + 8 * U, Mid - Tall - 28 * U),
+                          FVector2D(HX, Mid - Tall - 14 * U), HC.Color);
+                }
+            }
+            const double SlipAt = Voice.SlipHeard.load();
+            if (SlipAt >= 0.0)
+            {
+                const float SX = Play + float(SlipAt - Now) * PerSec;
+                if (SX > 0.f && SX < W)
+                    T.Box(SX - 1.5f * U, Mid - Tall - 26 * U, 3 * U, Tall * 2 + 52 * U,
+                          FLinearColor(1.f, 0.28f, 0.42f));
+            }
+        }
         // overview of the whole song with its sections
         const float OX = 118 * U, OW = W - 270 * U, OY = 668 * U, OH = 62 * U;
         const float Done = Now / FMath::Max(1.0, S->Seconds);
@@ -609,6 +653,25 @@ void ABoothScreens::Draw(FPlayerFace& F, int32 Number, bool bPlaying)
             T.Box(X, OY - L * OH, 2, L * OH, Blue * Shade);
             T.Box(X, OY - M * OH * 0.8f, 2, M * OH * 0.8f, Amber * Shade);
             T.Box(X, OY - Hi * OH * 0.5f, 2, Hi * OH * 0.5f, Cream * Shade);
+        }
+        if (LiveDeck && LiveDeck->Audio && S->Seconds > 0.0)
+        {
+            const FBoothVoice& Voice = LiveDeck->Audio->Deck[DeckIdx];
+            if (Voice.bLoopActive.load() && S->SampleRate > 0)
+            {
+                const float InFrac = float((Voice.LoopInFrame.load() / double(S->SampleRate)) / S->Seconds);
+                const float OutFrac = float((Voice.LoopOutFrame.load() / double(S->SampleRate)) / S->Seconds);
+                if (OutFrac > InFrac)
+                    T.Box(OX + InFrac * OW, OY - OH, FMath::Max(2.f, (OutFrac - InFrac) * OW), OH,
+                          FLinearColor(0.12f, 0.85f, 0.35f, 0.32f));
+            }
+            for (int32 Slot = 0; Slot < ABoothDeck::NumHotCues; ++Slot)
+            {
+                const auto& HC = LiveDeck->HotCues[DeckIdx][Slot];
+                if (HC.TimeSec >= 0.0)
+                    T.Box(OX + float(HC.TimeSec / S->Seconds) * OW - 1.5f * U, OY - OH - 4 * U, 3 * U, 10 * U,
+                          HC.Color);
+            }
         }
         static const FLinearColor PartCol[6] = {FLinearColor(.45f, .06f, .06f), FLinearColor(.05f, .16f, .7f),
                                                 FLinearColor(.5f, .28f, .02f),  FLinearColor(.05f, .4f, .32f),
@@ -642,10 +705,37 @@ void ABoothScreens::Draw(FPlayerFace& F, int32 Number, bool bPlaying)
     Text(&C, 170 * U, 498 * U, TEXT("TRACK"), 17 * U, White, 1);
     Text(&C, 311 * U, 524 * U, TEXT("GATE CUE"), 18 * U, White, 1);
     Text(&C, W - 113 * U, 500 * U, TEXT("BPM"), 17 * U, White, 1);
-    Text(&C, W - 318 * U, 496 * U, TEXT("±6"), 20 * U, FLinearColor::Black, 1);
+    const int32 DeckIdx = FMath::Clamp(Number - Master, 0, 1);
+    const ABoothDeck* LiveDeck = ABoothDeck::Get(this);
+    const FString RangeStr =
+        LiveDeck ? FString(UTF8_TO_TCHAR(FBoothSettingsData::TempoRangeLabel(LiveDeck->TempoRangeIndex)))
+                 : FString(TEXT("±6"));
+    Text(&C, W - 318 * U, 496 * U, RangeStr, 20 * U, FLinearColor::Black, 1);
     Text(&C, W - 430 * U, 498 * U, TEXT("TEMPO"), 17 * U, White, 1);
     Text(&C, W - 430 * U, 526 * U, FString::Printf(TEXT("%+.2f%%"), (F.Tempo - 1) * 100), 40 * U, White, 1);
     Text(&C, 520 * U, 498 * U, TEXT("TIME"), 17 * U, White);
+    if (LiveDeck && LiveDeck->Audio)
+    {
+        const FBoothVoice& Voice = LiveDeck->Audio->Deck[DeckIdx];
+        FString Badges;
+        if (Voice.bKeyLock.load())
+            Badges += TEXT("MT  ");
+        if (LiveDeck->bQuantize[DeckIdx])
+            Badges += TEXT("Q  ");
+        if (Voice.bSlipMode.load())
+            Badges += TEXT("SLIP  ");
+        if (Voice.bCuePfl.load())
+            Badges += TEXT("PFL  ");
+        const int32 CMode = Voice.ColorFxMode.load();
+        if (CMode > 0)
+            Badges += FString::Printf(TEXT("%s  "), UTF8_TO_TCHAR(BoothFxRack::ColorFxName(CMode)));
+        if (LiveDeck->Audio->bBeatFxOn.load() &&
+            (LiveDeck->Audio->BeatFxTarget.load() == 2 || LiveDeck->Audio->BeatFxTarget.load() == DeckIdx))
+            Badges += FString::Printf(TEXT("FX:%s"),
+                                      UTF8_TO_TCHAR(BoothFxRack::BeatFxName(LiveDeck->Audio->BeatFxType.load())));
+        if (!Badges.IsEmpty())
+            Text(&C, 262 * U, 496 * U, Badges.TrimEnd(), 18 * U, Amber);
+    }
     if (S)
     {
         if (!Section.IsEmpty())
@@ -688,9 +778,12 @@ void ABoothScreens::Draw(FPlayerFace& F, int32 Number, bool bPlaying)
                              S->Bpm, *S->Key),
              28 * U, White);
         const double Shown = FMath::Max(0.0, Now);
+        const double Remain = FMath::Max(0.0, S->Seconds - Shown);
         Text(&C, 520 * U, 514 * U, FString::Printf(TEXT("%02d:%02d"), int32(Shown) / 60, int32(Shown) % 60), 70 * U,
              White);
         Text(&C, 690 * U, 540 * U, FString::Printf(TEXT(".%03d"), int32(FMath::Frac(Shown) * 1000)), 36 * U, White);
+        Text(&C, 780 * U, 500 * U, FString::Printf(TEXT("-%02d:%02d"), int32(Remain) / 60, int32(Remain) % 60), 22 * U,
+             Dim * 2.2f);
         Text(&C, W - 113 * U, 516 * U, FString::Printf(TEXT("%.1f"), S->Bpm * F.Tempo), 58 * U, White, 1);
         Text(&C, 170 * U, 518 * U, Track, FMath::Min(52.f, 172.f / FMath::Max(1, Track.Len())) * U, White, 1);
         Text(&C, W - 74 * U, 594 * U, TEXT("KEY"), 18 * U, Dim * 2, 1);

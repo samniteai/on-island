@@ -222,6 +222,13 @@ public:
     std::atomic<int32> Lead{0}; // the deck the room is dancing to
     std::atomic<float> Master{1.f}, LoudL{0.f},
         LoudR{0.f}; // the two sides of what leaves the mixer, for the level lights
+    // Opt-in Beat FX & Headphone Cue (PFL) controls (completely inert when off)
+    std::atomic<int32> BeatFxType{0}, BeatFxTarget{2}, BeatFxDivIdx{4}; // Target: 0=Deck1, 1=Deck2, 2=Master
+    std::atomic<float> BeatFxDepth{0.5f};
+    std::atomic<bool> bBeatFxOn{false};
+    std::atomic<float> CueMix{0.f}, CueGain{0.85f};
+    std::atomic<bool> bSplitCue{false};
+    int32 SampleRateHz() const { return Rate; }
     void SetSong(TSharedPtr<FBoothSong> S, int32 D);
     void ReadBus(const FString& File); // the knobs of the drum bus, one a line. Before Start
     void SeekTo(double Seconds, int32 D);
@@ -284,6 +291,8 @@ private:
     float SongPower = .04f, RollGain = 0.f;
     FBoothDrumBus Bus; // the crunch and the long low note of the booth monitors
     FBoothLoud Final;
+    BoothFxRack::FBoothBeatFx BeatFx;
+    TArray<float> CueScratch;
     FBoothSpot Side[2], Hang[4];
     float HallL = 0, HallR = 0, Body[2] = {}, Flat = 0;
     FBoothSplit Weight[2], Thin[2];
@@ -334,9 +343,47 @@ public:
     void Jog(int32 D, float Turns,
              bool bTop); // one turn is 1.8 seconds of record. On top it scratches, at the side it nudges
     UFUNCTION(BlueprintCallable, Category = "Booth")
-    void Hand(int32 D, bool bOn) { Audio->Deck[D & 1].bHand = bOn; }
+    void Hand(int32 D, bool bOn);
     UFUNCTION(BlueprintCallable, Category = "Booth")
     void Sync(int32 D); // same tempo as the other deck, and on its beat
+    // ---- Opt-in Manual DJ performance controls (Hot Cues, Loops, Beatjump, Slip, Quantize, Key Lock, PFL, FX)
+    static constexpr int32 NumHotCues = 8;
+    struct FHotCueSlot
+    {
+        double TimeSec = -1.0;
+        FLinearColor Color = FLinearColor(0.18f, 0.80f, 0.24f);
+        FString Label;
+    };
+    FHotCueSlot HotCues[UBoothAudio::Decks][NumHotCues];
+    bool bQuantize[UBoothAudio::Decks] = {true, true};
+    float LoopBeats[UBoothAudio::Decks] = {4.f, 4.f};
+    float BeatjumpBeats[UBoothAudio::Decks] = {4.f, 4.f};
+    int32 TempoRangeIndex = 0;
+    int32 ActiveDeck = 0;
+    float GetCrossAt() const { return CrossAt; }
+    double SnapToBeat(int32 D, double Sec) const;
+    void TriggerHotCue(int32 D, int32 Slot);
+    void ClearHotCue(int32 D, int32 Slot);
+    void AutoLoop(int32 D, float Beats);
+    void LoopIn(int32 D);
+    void LoopOut(int32 D);
+    void LoopToggle(int32 D);
+    void LoopHalve(int32 D);
+    void LoopDouble(int32 D);
+    void LoopRoll(int32 D, float Beats, bool bDown);
+    void Beatjump(int32 D, float Beats);
+    void SetSlip(int32 D, bool bOn);
+    void SetQuantize(int32 D, bool bOn);
+    void SetKeyLock(int32 D, bool bOn);
+    void SetCuePfl(int32 D, bool bOn);
+    void SetEqKill(int32 D, int32 Band, bool bOn);
+    void SetColorFxMode(int32 D, int32 Mode);
+    void SetTempoRangeIndex(int32 Index);
+    void SetBeatFx(int32 Type, int32 Target, int32 DivIdx, float Depth, bool bOn);
+    void ToggleBeatFx();
+    void SetCueMix(float V);
+    void SetCueGain(float V);
+    void SetSplitCue(bool bOn);
     /** What: tempo (0 to 1, middle is normal), high, mid, low, trim, fader, cross (0 left, 1 right). All 0 to 1. */
     UFUNCTION(BlueprintCallable, Category = "Booth")
     void Turn(int32 D, FName What, float V);

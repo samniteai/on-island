@@ -914,6 +914,7 @@ void ABoothHud::DrawHUD()
         if (List)
         {
             List->DrawAsk(W, H, Dt);
+            List->DrawOverlay(W, H, Dt);
             List->DrawFade(W, H, Dt);
         }
         return;
@@ -950,6 +951,7 @@ void ABoothHud::DrawHUD()
         List->Draw(W, H, Dt);
         List->DrawBar(W, H);
         List->DrawQueue(W, H, Dt);
+        List->DrawOverlay(W, H, Dt);
     }
     Hint = NoteFor;
     if (Hint > 0)

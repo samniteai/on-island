@@ -6,6 +6,7 @@
 #include "BoothFx.h"
 #include "BoothIntro.h"
 #include "BoothMenu.h"
+#include "BoothScreens.h"
 #include "BoothShots.h"
 #include "IslandCore.h"
 #include "Camera/CameraComponent.h"
@@ -140,9 +141,25 @@ bool ABoothPlayer::Waiting() const
     return I && I->bShowing;
 }
 
+void ABoothPlayer::SetBentIn(bool bOn)
+{
+    if (bOn)
+    {
+        const ABoothDeck* D = ABoothDeck::Get(this);
+        if (!D || (D->Mode != 1 && !D->AtDecks()))
+            return;
+    }
+    bBentIn = bOn;
+}
+
+void ABoothPlayer::ToggleBentIn()
+{
+    SetBentIn(!bBentIn);
+}
+
 void ABoothPlayer::DoMove(const FInputActionValue& V)
 {
-    if (Waiting())
+    if (Waiting() || bBentIn)
         return;
     if (const FBoothMenu* Menu = ABoothHud::Menu(this); Menu && Menu->IsConfirming())
         return;
@@ -333,16 +350,43 @@ void ABoothPlayer::Tick(float Dt)
     }
     else
         FBoothHaptics::Stop();
-    Camera->SetWorldLocation(FVector(P.X + Footsteps.DriftX, P.Y + Footsteps.DriftY,
+    const FVector StandLoc = FVector(P.X + Footsteps.DriftX, P.Y + Footsteps.DriftY,
                                      Footsteps.Z.Value + EyeHeight - 90 - Shake.Down + Footsteps.Up - Back * 3) +
-                             Right * (Footsteps.Side + L * S3 * 5));
-    Camera->SetWorldRotation(
+                             Right * (Footsteps.Side + L * S3 * 5);
+    const FQuat StandRot =
         (GetControlRotation() +
          FRotator(L * 2.2f * S2 + Back * 24 - Shake.Tilt + Footsteps.Pitch, L * 2.6f * S3, 0))
             .Quaternion() *
-        FQuat(FRotator(0, 0, L * (5.5f * S1 + 1.5f * S2) + Footsteps.Roll + Shake.Tilt * .1f)));
+        FQuat(FRotator(0, 0, L * (5.5f * S1 + 1.5f * S2) + Footsteps.Roll + Shake.Tilt * .1f));
+
+    if (bBentIn && Waiting())
+        bBentIn = false;
+    BendAlpha = FMath::FInterpTo(BendAlpha, bBentIn ? 1.f : 0.f, Dt, 10.f);
+    if (BendAlpha > 0.001f)
+    {
+        FVector Focus = FVector(28.0, 0.0, 100.0);
+        if (const ABoothScreens* Sc = ABoothScreens::Get(this))
+        {
+            if (!Sc->MixerTop.IsZero())
+                Focus = Sc->MixerTop;
+            else if (Sc->PlayerAnchor[0].IsSet() && Sc->PlayerAnchor[1].IsSet())
+                Focus = (*Sc->PlayerAnchor[0] + *Sc->PlayerAnchor[1]) * 0.5;
+            else if (Sc->MixerEdge.IsSet())
+                Focus = *Sc->MixerEdge;
+        }
+        const FVector BentLoc = Focus + FVector(-46.0, 0.0, 56.0);
+        const FQuat BentRot = (Focus - BentLoc).ToOrientationQuat();
+        const float Smooth = BendAlpha * BendAlpha * (3.f - 2.f * BendAlpha);
+        Camera->SetWorldLocation(FMath::Lerp(StandLoc, BentLoc, Smooth));
+        Camera->SetWorldRotation(FQuat::Slerp(StandRot, BentRot, Smooth));
+    }
+    else
+    {
+        Camera->SetWorldLocation(StandLoc);
+        Camera->SetWorldRotation(StandRot);
+    }
     FlashReflection(Dt, PC && PC->GetViewTarget() == this);
-    ApplyLens(Dt, 88 + L * 5 * S3, bInPlayerView);
+    ApplyLens(Dt, FMath::Lerp(88.f + L * 5.f * S3, 76.f, BendAlpha), bInPlayerView);
     if (ABoothDeck* D = ABoothDeck::Get(this)) // louder, drier monitors when you stand at the decks
         D->Audio->Monitor = FMath::GetMappedRangeValueClamped(FVector2D(90, 420), FVector2D(1, 0.12),
                                                               FVector::Dist2D(P, D->GetActorLocation()));
