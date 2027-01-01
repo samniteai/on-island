@@ -15,6 +15,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <new>
+#include <thread>
 #include <vector>
 
 namespace
@@ -380,6 +381,172 @@ static void TestRingBuffers()
     }
 }
 
+static void TestProducerGateAndDualRouting()
+{
+    // 1. Explicit producer claim only: empty slot authorizes zero producers
+    BoothCueAudio::FProducerGate Gate;
+    int ProdTagA = 1;
+    int ProdTagB = 2;
+    const void* ProdA = &ProdTagA;
+    const void* ProdB = &ProdTagB;
+
+    Expect(!Gate.IsOwner(nullptr), "empty gate must not authorize nullptr");
+    Expect(!Gate.TryEnter(nullptr), "TryEnter(nullptr) must fail");
+    Expect(!Gate.IsOwner(ProdA), "empty gate must not authorize ProdA");
+    Expect(!Gate.TryEnter(ProdA), "TryEnter(ProdA) must fail on empty gate");
+    Expect(!Gate.IsOwner(ProdB), "empty gate must not authorize ProdB");
+
+    Gate.Claim(ProdA);
+    Expect(Gate.IsOwner(ProdA) && !Gate.IsOwner(ProdB), "Claim(ProdA) authorizes only ProdA");
+    Expect(!Gate.TryEnter(ProdB), "non-owner ProdB cannot enter");
+    Gate.Release(ProdB);
+    Expect(Gate.IsOwner(ProdA), "Release by non-owner must not clear current owner");
+    Gate.Release(ProdA);
+    Expect(!Gate.IsOwner(ProdA) && !Gate.IsOwner(ProdB), "Release(ProdA) returns gate to zero-producer empty state");
+    Expect(!Gate.TryEnter(ProdA) && !Gate.TryEnter(ProdB), "released gate authorizes neither producer");
+
+    // 2. Wait-free StoreLoad in-flight gate stress test: rapid A <-> B handoffs + quiesced ring Clear()
+    BoothCueAudio::FCueRingBuffer CueRing;
+    BoothCueAudio::FQuadRingBuffer QuadRing;
+    std::atomic<bool> Stop{false};
+    std::atomic<bool> Running{true};
+    std::atomic<bool> Clearing{false};
+    std::atomic<int32_t> ActiveWriters{0};
+    std::atomic<int32_t> OverlapViolations{0};
+    std::atomic<int32_t> ClearViolations{0};
+    std::atomic<int64_t> WritesA{0};
+    std::atomic<int64_t> WritesB{0};
+    double SharedTonePhase = 0.0;
+
+    auto ProducerWorker = [&](const void* Self, std::atomic<int64_t>& Counter) {
+        float MasterBuf[64 * 2] = {};
+        float CueBuf[64 * 2] = {};
+        for (int I = 0; I < 64; ++I)
+        {
+            MasterBuf[I * 2] = 0.25f;
+            MasterBuf[I * 2 + 1] = -0.25f;
+            CueBuf[I * 2] = 0.15f;
+            CueBuf[I * 2 + 1] = -0.15f;
+        }
+        while (!Stop.load(std::memory_order_acquire))
+        {
+            if (Gate.TryEnter(Self))
+            {
+                const int32_t Concurrent = ActiveWriters.fetch_add(1, std::memory_order_seq_cst) + 1;
+                if (Concurrent != 1)
+                    OverlapViolations.fetch_add(1, std::memory_order_relaxed);
+                if (Clearing.load(std::memory_order_seq_cst))
+                    ClearViolations.fetch_add(1, std::memory_order_relaxed);
+
+                SharedTonePhase += 0.01;
+                if (SharedTonePhase > 6.2831853)
+                    SharedTonePhase -= 6.2831853;
+
+                if (Running.load(std::memory_order_acquire))
+                {
+                    CueRing.Push(CueBuf, 64);
+                    QuadRing.Push(MasterBuf, CueBuf, 64);
+                }
+                Counter.fetch_add(1, std::memory_order_relaxed);
+                ActiveWriters.fetch_sub(1, std::memory_order_seq_cst);
+                Gate.Leave();
+            }
+            else
+            {
+                std::this_thread::yield();
+            }
+        }
+    };
+
+    Gate.Claim(ProdA);
+    std::thread ThreadA(ProducerWorker, ProdA, std::ref(WritesA));
+    std::thread ThreadB(ProducerWorker, ProdB, std::ref(WritesB));
+
+    float OutL[64], OutR[64], ML[64], MR[64], CL[64], CR[64];
+    for (int Iter = 0; Iter < 1500; ++Iter)
+    {
+        const void* Target = (Iter & 1) ? ProdB : ProdA;
+        Gate.Claim(Target);
+        CueRing.Pop(OutL, OutR, 64);
+        QuadRing.Pop(ML, MR, CL, CR, 64);
+
+        if ((Iter % 25) == 0)
+        {
+            // Simulate ShutdownLocked(): disarm flags, pause & quiesce in-flight producers, Clear(), resume
+            Running.store(false, std::memory_order_seq_cst);
+            const void* Saved = Gate.Pause();
+            Expect(ActiveWriters.load(std::memory_order_seq_cst) == 0,
+                   "Pause() must quiesce all in-flight producers before Clear()");
+            Clearing.store(true, std::memory_order_seq_cst);
+            CueRing.Clear();
+            QuadRing.Clear();
+            Clearing.store(false, std::memory_order_seq_cst);
+            Gate.Resume(Saved);
+            Running.store(true, std::memory_order_seq_cst);
+        }
+        if ((Iter % 40) == 0)
+            Gate.Release(Target);
+    }
+
+    Stop.store(true, std::memory_order_release);
+    ThreadA.join();
+    ThreadB.join();
+    Gate.Claim(nullptr);
+
+    Expect(OverlapViolations.load() == 0, "producer handoff must never allow concurrent SPSC writers");
+    Expect(ClearViolations.load() == 0, "producer callback must never overlap ring Clear()");
+    Expect(WritesA.load() > 0 && WritesB.load() > 0, "both producers must have actively written blocks during stress");
+    Expect(Gate.InFlight.load(std::memory_order_seq_cst) == 0, "in-flight count must return to 0");
+    Expect(std::isfinite(SharedTonePhase), "single-writer phase must stay finite");
+
+    // 3. Mode 1 (Dual Device) routing validation: never leak PFL cue to Master
+    constexpr uint32_t Unknown = 0;
+    constexpr uint32_t OsDef = 10;
+    constexpr uint32_t Phones = 20;
+    constexpr uint32_t UsbPa = 30;
+
+    // Empty or missing Cue UID rejected (never falls back to OS default)
+    Expect(!BoothCueAudio::ResolveDualDeviceRouting(Unknown, OsDef, "", Unknown, "", Unknown).bValid,
+           "empty Cue UID must be rejected");
+    Expect(!BoothCueAudio::ResolveDualDeviceRouting(Unknown, OsDef, "", Unknown, "USB-PA", UsbPa).bValid,
+           "empty Cue UID with explicit Master must be rejected");
+    Expect(!BoothCueAudio::ResolveDualDeviceRouting(Unknown, OsDef, "MissingPhones", Unknown, "", Unknown).bValid,
+           "missing requested Cue UID must be rejected");
+
+    // Missing explicit Master UID rejected (never falls back to OS default)
+    Expect(!BoothCueAudio::ResolveDualDeviceRouting(Unknown, OsDef, "Phones", Phones, "MissingPA", Unknown).bValid,
+           "missing requested Master UID must be rejected");
+
+    // Overlapping Cue and Master devices rejected
+    Expect(!BoothCueAudio::ResolveDualDeviceRouting(Unknown, OsDef, "BuiltIn", OsDef, "", Unknown).bValid,
+           "Cue == OsDefault when Master uses OsDefault must be rejected");
+    Expect(!BoothCueAudio::ResolveDualDeviceRouting(Unknown, OsDef, "Phones", Phones, "Phones", Phones).bValid,
+           "Cue == Master explicit device must be rejected");
+    Expect(!BoothCueAudio::ResolveDualDeviceRouting(Unknown, Unknown, "Phones", Phones, "", Unknown).bValid,
+           "unknown OsDefault when Master uses OsDefault must be rejected");
+
+    // Valid distinct configurations
+    const auto SysMasterDistinctCue =
+        BoothCueAudio::ResolveDualDeviceRouting(Unknown, OsDef, "Phones", Phones, "", Unknown);
+    Expect(SysMasterDistinctCue.bValid && !SysMasterDistinctCue.bNeedsExternalMaster,
+           "System Default Master + distinct Cue must succeed without external Master AUHAL");
+
+    const auto ExplicitDefaultMaster =
+        BoothCueAudio::ResolveDualDeviceRouting(Unknown, OsDef, "Phones", Phones, "BuiltIn", OsDef);
+    Expect(ExplicitDefaultMaster.bValid && !ExplicitDefaultMaster.bNeedsExternalMaster,
+           "explicit Master matching OsDefault + distinct Cue must succeed without external Master AUHAL");
+
+    const auto DualExplicit =
+        BoothCueAudio::ResolveDualDeviceRouting(Unknown, OsDef, "Phones", Phones, "USB-PA", UsbPa);
+    Expect(DualExplicit.bValid && DualExplicit.bNeedsExternalMaster,
+           "distinct non-default Master + distinct Cue must require external Master AUHAL");
+
+    const auto ExternalMasterOsDefaultCue =
+        BoothCueAudio::ResolveDualDeviceRouting(Unknown, OsDef, "BuiltIn", OsDef, "USB-PA", UsbPa);
+    Expect(ExternalMasterOsDefaultCue.bValid && ExternalMasterOsDefaultCue.bNeedsExternalMaster,
+           "non-default Master + OsDefault Cue must succeed with external Master AUHAL");
+}
+
 int main()
 {
     TestSettings();
@@ -388,5 +555,6 @@ int main()
     TestSlipRollAndInstantDoubles();
     TestColorFxAndBeatFx();
     TestRingBuffers();
+    TestProducerGateAndDualRouting();
     return 0;
 }

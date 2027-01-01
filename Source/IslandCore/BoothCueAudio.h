@@ -9,7 +9,9 @@
 #include <atomic>
 #include <cmath>
 #include <cstdint>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace BoothCueAudio
@@ -157,10 +159,142 @@ namespace BoothCueAudio
     /** True when running single-clock 4-channel split (Mode 2). */
     bool IsSplitMode();
 
+    /** Wait-free single-producer in-flight gate (StoreLoad seq_cst).
+        Audio threads call TryEnter/Leave without ever taking a mutex.
+        Game thread calls Claim/Release/Pause/Resume to quiesce in-flight callbacks before handoff or ring Clear(). */
+    struct FProducerGate
+    {
+        std::atomic<const void*> Owner{nullptr};
+        std::atomic<int32_t> InFlight{0};
+        std::mutex ControlMutex;
+
+        bool IsOwner(const void* Producer) const
+        {
+            const void* Current = Owner.load(std::memory_order_seq_cst);
+            return Current != nullptr && Current == Producer;
+        }
+
+        bool TryEnter(const void* Producer)
+        {
+            if (!Producer || Owner.load(std::memory_order_seq_cst) != Producer)
+                return false;
+            InFlight.fetch_add(1, std::memory_order_seq_cst);
+            if (Owner.load(std::memory_order_seq_cst) != Producer)
+            {
+                InFlight.fetch_sub(1, std::memory_order_release);
+                return false;
+            }
+            return true;
+        }
+
+        void Leave()
+        {
+            InFlight.fetch_sub(1, std::memory_order_release);
+        }
+
+        void QuiesceInFlight() const
+        {
+            while (InFlight.load(std::memory_order_seq_cst) != 0)
+                std::this_thread::yield();
+        }
+
+        void Claim(const void* NewProducer)
+        {
+            std::lock_guard<std::mutex> Lock(ControlMutex);
+            const void* Prev = Owner.load(std::memory_order_seq_cst);
+            if (Prev == NewProducer)
+                return;
+            Owner.store(nullptr, std::memory_order_seq_cst);
+            QuiesceInFlight();
+            if (NewProducer != nullptr)
+                Owner.store(NewProducer, std::memory_order_seq_cst);
+        }
+
+        void Release(const void* Producer)
+        {
+            if (!Producer)
+                return;
+            std::lock_guard<std::mutex> Lock(ControlMutex);
+            const void* Expected = Producer;
+            if (Owner.compare_exchange_strong(Expected, nullptr, std::memory_order_seq_cst))
+                QuiesceInFlight();
+        }
+
+        const void* Pause()
+        {
+            std::lock_guard<std::mutex> Lock(ControlMutex);
+            const void* Saved = Owner.exchange(nullptr, std::memory_order_seq_cst);
+            QuiesceInFlight();
+            return Saved;
+        }
+
+        void Resume(const void* SavedProducer)
+        {
+            if (!SavedProducer)
+                return;
+            std::lock_guard<std::mutex> Lock(ControlMutex);
+            if (Owner.load(std::memory_order_seq_cst) == nullptr)
+                Owner.store(SavedProducer, std::memory_order_seq_cst);
+        }
+    };
+
+    /** Pure validation for Mode 1 (Dual Device) routing so PFL cue can never leak into Master. */
+    struct FDualRoutingDecision
+    {
+        bool bValid = false;
+        bool bNeedsExternalMaster = false;
+    };
+
+    inline FDualRoutingDecision ResolveDualDeviceRouting(uint32_t UnknownId, uint32_t OsDefaultId,
+                                                         const std::string& CueUid, uint32_t FoundCueId,
+                                                         const std::string& MasterUid, uint32_t FoundMasterId)
+    {
+        FDualRoutingDecision Out;
+        // Reject empty or missing Cue UID instead of falling back to OS default.
+        if (CueUid.empty() || FoundCueId == UnknownId)
+            return Out;
+
+        // If an explicit Master UID was requested, reject if missing instead of falling back to OS default.
+        const bool bExplicitMaster = !MasterUid.empty();
+        const uint32_t EffectiveMasterId = bExplicitMaster ? FoundMasterId : OsDefaultId;
+        if (EffectiveMasterId == UnknownId)
+            return Out;
+
+        // Reject overlapping Cue and Master devices (including Cue == OsDefault when Master uses OsDefault).
+        if (FoundCueId == EffectiveMasterId)
+            return Out;
+
+        const bool bNeedsExternalMaster = bExplicitMaster && (EffectiveMasterId != OsDefaultId);
+        if (!bNeedsExternalMaster && FoundCueId == OsDefaultId)
+            return Out;
+
+        Out.bValid = true;
+        Out.bNeedsExternalMaster = bNeedsExternalMaster;
+        return Out;
+    }
+
     /** Single-producer ownership guard so at most one UBoothAudio pushes to SPSC ring buffers during level travel. */
     void ClaimProducer(const void* Producer);
     void ReleaseProducer(const void* Producer);
     bool IsProducer(const void* Producer);
+    bool TryEnterProducer(const void* Producer);
+    void LeaveProducer();
+
+    struct FProducerScope
+    {
+        bool bActive = false;
+
+        explicit FProducerScope(const void* Producer) : bActive(TryEnterProducer(Producer)) {}
+        ~FProducerScope()
+        {
+            if (bActive)
+                LeaveProducer();
+        }
+        FProducerScope(const FProducerScope&) = delete;
+        FProducerScope& operator=(const FProducerScope&) = delete;
+
+        explicit operator bool() const { return bActive; }
+    };
 
     /** Push stereo Cue audio (Mode 1). */
     void PushCueAudio(const float* InterleavedStereo, uint32_t Frames);

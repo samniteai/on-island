@@ -4,7 +4,7 @@ namespace BoothCueAudio
 {
     namespace
     {
-        std::atomic<const void*> GProducer{nullptr};
+        FProducerGate GProducerGate;
         std::atomic<int32_t> GToneTarget{0};
         std::atomic<int32_t> GToneRemain{0};
         double GTonePhase = 0.0;
@@ -13,19 +13,27 @@ namespace BoothCueAudio
 
     void ClaimProducer(const void* Producer)
     {
-        GProducer.store(Producer, std::memory_order_release);
+        GProducerGate.Claim(Producer);
     }
 
     void ReleaseProducer(const void* Producer)
     {
-        const void* Expected = Producer;
-        GProducer.compare_exchange_strong(Expected, nullptr, std::memory_order_acq_rel);
+        GProducerGate.Release(Producer);
     }
 
     bool IsProducer(const void* Producer)
     {
-        const void* Current = GProducer.load(std::memory_order_acquire);
-        return Current == nullptr || Current == Producer;
+        return GProducerGate.IsOwner(Producer);
+    }
+
+    bool TryEnterProducer(const void* Producer)
+    {
+        return GProducerGate.TryEnter(Producer);
+    }
+
+    void LeaveProducer()
+    {
+        GProducerGate.Leave();
     }
 
     void TriggerTestTone(int32_t Target)
@@ -259,11 +267,12 @@ namespace BoothCueAudio
             }
         }
 
-        void ShutdownLocked()
+        void ShutdownLocked(bool bPreserveProducer)
         {
-            GCueRunning.store(false, std::memory_order_release);
-            GMasterExternal.store(false, std::memory_order_release);
-            GSplitActive.store(false, std::memory_order_release);
+            GCueRunning.store(false, std::memory_order_seq_cst);
+            GMasterExternal.store(false, std::memory_order_seq_cst);
+            GSplitActive.store(false, std::memory_order_seq_cst);
+            const void* SavedProducer = GProducerGate.Pause();
             DisposeUnit(GCueUnit);
             DisposeUnit(GMasterUnit);
             DisposeUnit(GSplitUnit);
@@ -273,6 +282,8 @@ namespace BoothCueAudio
             GActiveMode = 0;
             GActiveMasterUid.clear();
             GActiveCueUid.clear();
+            if (bPreserveProducer)
+                GProducerGate.Resume(SavedProducer);
         }
 
         AudioComponentInstance StartHalUnit(AudioDeviceID DevId, int32_t Channels, int32_t SampleRate,
@@ -409,14 +420,14 @@ namespace BoothCueAudio
         std::lock_guard<std::mutex> Lock(GStateMutex);
         if (Mode <= 0)
         {
-            ShutdownLocked();
+            ShutdownLocked(true);
             return true;
         }
         if (GActiveMode == Mode && GActiveMasterUid == MasterDeviceUid && GActiveCueUid == CueDeviceUid &&
             GActiveRate == SampleRate && GActiveBuffer == BufferFrames && (GCueUnit || GSplitUnit))
             return true;
 
-        ShutdownLocked();
+        ShutdownLocked(true);
 
         if (Mode == 2)
         {
@@ -438,32 +449,36 @@ namespace BoothCueAudio
             GActiveCueUid = CueDeviceUid;
             GActiveRate = SampleRate;
             GActiveBuffer = BufferFrames;
-            GSplitActive.store(true, std::memory_order_release);
-            GMasterExternal.store(true, std::memory_order_release);
-            GCueRunning.store(true, std::memory_order_release);
+            GSplitActive.store(true, std::memory_order_seq_cst);
+            GMasterExternal.store(true, std::memory_order_seq_cst);
+            GCueRunning.store(true, std::memory_order_seq_cst);
             return true;
         }
 
+        if (Mode != 1)
+            return false;
+
         // Mode 1: Dual Device (Headphone Cue AUHAL + optional dedicated Master AUHAL if non-default Master selected)
         const AudioDeviceID OsDefault = DefaultOutputDevice();
-        AudioDeviceID CueDev = !CueDeviceUid.empty() ? FindDeviceByUid(CueDeviceUid, 2) : OsDefault;
-        if (CueDev == kAudioObjectUnknown)
-            CueDev = OsDefault;
-        if (CueDev == kAudioObjectUnknown)
+        const AudioDeviceID CueDev = !CueDeviceUid.empty() ? FindDeviceByUid(CueDeviceUid, 2) : kAudioObjectUnknown;
+        const AudioDeviceID MasterDev =
+            !MasterDeviceUid.empty() ? FindDeviceByUid(MasterDeviceUid, 2) : kAudioObjectUnknown;
+        const FDualRoutingDecision Routing = ResolveDualDeviceRouting(
+            kAudioObjectUnknown, OsDefault, CueDeviceUid, CueDev, MasterDeviceUid, MasterDev);
+        if (!Routing.bValid)
             return false;
 
         GCueUnit = StartHalUnit(CueDev, 2, SampleRate, BufferFrames, StereoRenderCallback, &GCueRing);
         if (!GCueUnit)
             return false;
 
-        bool bMasterExt = false;
-        if (!MasterDeviceUid.empty())
+        if (Routing.bNeedsExternalMaster)
         {
-            const AudioDeviceID MasterDev = FindDeviceByUid(MasterDeviceUid, 2);
-            if (MasterDev != kAudioObjectUnknown && MasterDev != OsDefault)
+            GMasterUnit = StartHalUnit(MasterDev, 2, SampleRate, BufferFrames, StereoRenderCallback, &GMasterRing);
+            if (!GMasterUnit)
             {
-                GMasterUnit = StartHalUnit(MasterDev, 2, SampleRate, BufferFrames, StereoRenderCallback, &GMasterRing);
-                bMasterExt = (GMasterUnit != nullptr);
+                ShutdownLocked(true);
+                return false;
             }
         }
 
@@ -472,16 +487,16 @@ namespace BoothCueAudio
         GActiveCueUid = CueDeviceUid;
         GActiveRate = SampleRate;
         GActiveBuffer = BufferFrames;
-        GSplitActive.store(false, std::memory_order_release);
-        GMasterExternal.store(bMasterExt, std::memory_order_release);
-        GCueRunning.store(true, std::memory_order_release);
+        GSplitActive.store(false, std::memory_order_seq_cst);
+        GMasterExternal.store(Routing.bNeedsExternalMaster, std::memory_order_seq_cst);
+        GCueRunning.store(true, std::memory_order_seq_cst);
         return true;
     }
 
     void Shutdown()
     {
         std::lock_guard<std::mutex> Lock(GStateMutex);
-        ShutdownLocked();
+        ShutdownLocked(false);
     }
 
     bool IsRunning()

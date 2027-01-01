@@ -282,8 +282,7 @@ int32 UBoothAudio::OnGenerateAudio(float* Out, int32 Num)
     // The fills follow the front pair. At the Terrace rail the front pair
     // travels 615.88 cm against 329.46 cm for the monitors.
     const int32 Late = Space.bLoft ? FMath::RoundToInt(Rate * .00835027f) : Rate * 8 / 1000;
-    const bool bOwnsExternal = BoothCueAudio::IsProducer(this);
-    const bool bCueOut = bOwnsExternal && BoothCueAudio::IsRunning();
+    const bool bCueOut = BoothCueAudio::IsProducer(this) && BoothCueAudio::IsRunning();
     const float CueMixNow = FMath::Clamp(CueMix.load(std::memory_order_relaxed), 0.f, 1.f);
     const float CueGainNow = FMath::Clamp(CueGain.load(std::memory_order_relaxed), 0.f, 1.5f);
     const bool bSplitNow = bSplitCue.load(std::memory_order_relaxed);
@@ -460,22 +459,31 @@ int32 UBoothAudio::OnGenerateAudio(float* Out, int32 Num)
         const float M = Master;
         LoudL = FMath::Sqrt(SumL / Heads) * M;
         LoudR = FMath::Sqrt(SumR / Heads) * M;
-        // Post-PA Master & Headphone Cue routing (strictly single-producer guarded via bOwnsExternal)
-        if (bOwnsExternal)
+        // Post-PA Master & Headphone Cue routing (wait-free in-flight producer gate)
+        if (BoothCueAudio::FProducerScope ProducerGuard(this); ProducerGuard)
         {
             const uint32 SafeFrames = uint32(FMath::Min(Heads, CueCap / 2));
-            float* CueBuf = bCueOut ? CueScratch.GetData() : nullptr;
+            const bool bRunningNow = BoothCueAudio::IsRunning();
+            const bool bSplitModeNow = BoothCueAudio::IsSplitMode();
+            const bool bMasterExtNow = BoothCueAudio::IsMasterRoutedExternally();
+            float* CueBuf = nullptr;
+            if (bRunningNow && SafeFrames > 0)
+            {
+                if (!bCueOut)
+                    FMemory::Memzero(CueScratch.GetData(), SafeFrames * 2 * sizeof(float));
+                CueBuf = CueScratch.GetData();
+            }
             BoothCueAudio::MixTestTone(Out, CueBuf, SafeFrames, Rate);
-            if (BoothCueAudio::IsSplitMode())
+            if (bSplitModeNow)
             {
                 BoothCueAudio::PushSplitAudio(Out, CueBuf, SafeFrames);
                 FMemory::Memzero(Out, Num * sizeof(float));
             }
             else
             {
-                if (bCueOut)
+                if (bRunningNow && CueBuf)
                     BoothCueAudio::PushCueAudio(CueBuf, SafeFrames);
-                if (BoothCueAudio::IsMasterRoutedExternally())
+                if (bMasterExtNow)
                 {
                     BoothCueAudio::PushMasterAudio(Out, SafeFrames);
                     FMemory::Memzero(Out, Num * sizeof(float));

@@ -19,7 +19,7 @@ def compile_and_run(source, build):
     strict = ["-Werror"] if sys.platform == "darwin" else []
     subprocess.run(
         [
-            os.environ.get("CXX", "c++"), "-std=c++17", "-O2", "-Wall", "-Wextra", *strict,
+            os.environ.get("CXX", "c++"), "-std=c++17", "-O2", "-Wall", "-Wextra", *strict, "-pthread",
             "-I", ROOT / "Source" / "IslandCore", source, "-o", executable,
         ],
         check=True,
