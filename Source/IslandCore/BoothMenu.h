@@ -91,6 +91,7 @@ public:
 
     void DrawOverlay(float W, float H, float Dt);
     void OpenSettings();
+    void CancelAllHolds();
 
     bool IsConfirming() const { return bAsk; }
 
@@ -109,6 +110,8 @@ public:
 
     void Ask(bool bOn)
     {
+        if (bOn)
+            CancelAllHolds();
         bAsk = bOn;
         Spots.Reset();
         AskAt = 0;
@@ -139,6 +142,7 @@ private:
     FBoothSettingsUI SettingsUI;
     FBoothConsole ConsoleUI;
     bool bCueKeyHeld = false, bRollKeyHeld = false, bBendKeyHeld = false;
+    bool bHadViewportFocus = false;
     int32 CueKeyDeck = 0, RollKeyDeck = 0, BendKeyDeck = 0;
     float RollKeyBeats = 0.5f;
     FName Next_; // the arcade menu, and the level to load when the club you picked is another one

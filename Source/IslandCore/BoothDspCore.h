@@ -109,6 +109,7 @@ namespace BoothDsp
         double ReadCursor = 0.0;
         double InputFracAccum = 0.0;
         double LastSpeed = 1.0;
+        double LastTranspose = 1.0;
 
         // Loop crossfade state for the read frontier fed into STFT
         double FadeOldCursor = 0.0;
@@ -130,6 +131,7 @@ namespace BoothDsp
             ConfiguredRate = SafeRate;
             Stretch.presetCheaper(2, SafeRate);
             Stretch.setTransposeFactor(1.f);
+            LastTranspose = 1.0;
             InLatency = Stretch.inputLatency();
             OutLatency = Stretch.outputLatency();
             SeekLen = Stretch.seekLength();
@@ -254,10 +256,25 @@ namespace BoothDsp
             bPrimed = true;
         }
 
+        /** Compensate pitch when source PCM sample rate differs from output sample rate (e.g., 44.1 kHz -> 48 kHz).
+            Signalsmith maps normalized frequency by freqMultiplier, so output Hz = f0 * (Fs_out / Fs_src) * multiplier;
+            setting multiplier = Fs_src / Fs_out restores exact original pitch independent of tempo. */
+        inline void SetSourceRateRatio(double SourceToOutputRateRatio)
+        {
+            const double SafeRatio =
+                std::max(0.25, std::min(4.0, SourceToOutputRateRatio > 0.0 ? SourceToOutputRateRatio : 1.0));
+            if (std::abs(SafeRatio - LastTranspose) > 1e-6)
+            {
+                LastTranspose = SafeRatio;
+                Stretch.setTransposeFactor(static_cast<float>(SafeRatio));
+            }
+        }
+
         /** Produce one latency-compensated stereo sample and advance PlayheadFrame smoothly by Speed.
             Strictly zero heap allocations. */
         inline void Step(const int16_t* Pcm, int32_t Ch, int64_t Frames, double& PlayheadFrame, double Speed,
-                         bool bLoop, double LoopIn, double LoopOut, float& OutL, float& OutR)
+                         bool bLoop, double LoopIn, double LoopOut, float& OutL, float& OutR,
+                         double SourceToOutputRateRatio = 1.0)
         {
             if (!bInitialized)
             {
@@ -265,6 +282,7 @@ namespace BoothDsp
                 OutR = 0.f;
                 return;
             }
+            SetSourceRateRatio(SourceToOutputRateRatio);
             const double SafeSpeed = std::max(0.2, std::min(3.0, Speed));
             if (!bPrimed)
                 Prime(Pcm, Ch, Frames, PlayheadFrame, SafeSpeed, bLoop, LoopIn, LoopOut);

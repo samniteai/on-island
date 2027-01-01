@@ -287,7 +287,9 @@ int32 UBoothAudio::OnGenerateAudio(float* Out, int32 Num)
     const float CueGainNow = FMath::Clamp(CueGain.load(std::memory_order_relaxed), 0.f, 1.5f);
     const bool bSplitNow = bSplitCue.load(std::memory_order_relaxed);
     const int32 CueCap = CueScratch.Num();
-    const bool bFxActive = bBeatFxOn.load(std::memory_order_relaxed) || BeatFx.Wet > 0.0005f;
+    const bool bManualNow = bManualMode.load(std::memory_order_relaxed);
+    const bool bFxActive = bManualNow && (bBeatFxOn.load(std::memory_order_relaxed) || BeatFx.Wet > 0.0005f);
+    const bool bRecordFxHistory = bManualNow && !bFxActive;
     const int32 FxType = BeatFxType.load(std::memory_order_relaxed);
     const int32 FxTarget = BeatFxTarget.load(std::memory_order_relaxed);
     const int32 FxDivIdx =
@@ -308,13 +310,23 @@ int32 UBoothAudio::OnGenerateAudio(float* Out, int32 Num)
         {
             float DL = 0, DR = 0;
             Deck[D].Add(DL, DR, bCueOut ? &PflL : nullptr, bCueOut ? &PflR : nullptr);
-            if (bFxActive && FxTarget == D)
-                BeatFx.Process(FxType, bFxOn, FxDepth, FxBps, FxDivBeats, DL, DR);
+            if (FxTarget == D)
+            {
+                if (bFxActive)
+                    BeatFx.Process(FxType, bFxOn, FxDepth, FxBps, FxDivBeats, DL, DR);
+                else if (bRecordFxHistory)
+                    BeatFx.RecordHistory(DL, DR);
+            }
             A += DL;
             B += DR;
         }
-        if (bFxActive && FxTarget == 2)
-            BeatFx.Process(FxType, bFxOn, FxDepth, FxBps, FxDivBeats, A, B);
+        if (FxTarget == 2)
+        {
+            if (bFxActive)
+                BeatFx.Process(FxType, bFxOn, FxDepth, FxBps, FxDivBeats, A, B);
+            else if (bRecordFxHistory)
+                BeatFx.RecordHistory(A, B);
+        }
         if (bCueOut && I + 1 < CueCap)
         {
             float OutCueL, OutCueR;
@@ -635,6 +647,8 @@ void ABoothDeck::Guard()
 
 void ABoothDeck::EndPlay(const EEndPlayReason::Type Why)
 {
+    if (FBoothMenu* Menu = ABoothHud::Menu(this))
+        Menu->CancelAllHolds();
     ReleaseRoll();
     HoldBendDir[0] = HoldBendDir[1] = 0;
     bCueHeld[0] = bCueHeld[1] = false;
@@ -1143,22 +1157,32 @@ void ABoothDeck::ClearHotCue(int32 D, int32 Slot)
     HotCues[D][Slot].TimeSec = -1.0;
 }
 
-void ABoothDeck::AutoLoop(int32 D, float Beats)
+bool ABoothDeck::AutoLoopLocked(int32 D, float Beats)
 {
-    D &= 1;
-    if (!On[D] || On[D]->Bpm <= 0.f)
-        return;
-    Touched();
+    if (!On[D] || On[D]->Bpm <= 0.f || !Audio)
+        return false;
     FBoothVoice& V = Audio->Deck[D];
-    const double StartSec = SnapToBeat(D, V.Heard.load());
+    const double CurSec = On[D]->SampleRate > 0 ? (V.Frame / On[D]->SampleRate) : V.Heard.load();
+    const double StartSec = SnapToBeat(D, CurSec);
     const double BeatDur = 60.0 / FMath::Max(20.f, On[D]->Bpm);
     const double EndSec = FMath::Min(On[D]->Seconds - 0.02, StartSec + double(Beats) * BeatDur);
     if (EndSec <= StartSec + 0.02)
-        return;
+        return false;
     LoopBeats[D] = Beats;
     V.LoopInFrame = StartSec * On[D]->SampleRate;
     V.LoopOutFrame = EndSec * On[D]->SampleRate;
     V.bLoopActive = true;
+    return true;
+}
+
+void ABoothDeck::AutoLoop(int32 D, float Beats)
+{
+    D &= 1;
+    if (!On[D] || On[D]->Bpm <= 0.f || !Audio)
+        return;
+    Touched();
+    FScopeLock L(&Audio->Lock);
+    AutoLoopLocked(D, Beats);
 }
 
 void ABoothDeck::LoopIn(int32 D)
@@ -1256,24 +1280,26 @@ void ABoothDeck::LoopDouble(int32 D)
 void ABoothDeck::LoopRoll(int32 D, float Beats, bool bDown)
 {
     D &= 1;
-    if (!On[D])
+    if (!On[D] || !Audio)
         return;
     Touched();
     FBoothVoice& V = Audio->Deck[D];
     if (bDown)
     {
-        {
-            FScopeLock L(&Audio->Lock);
-            V.SlipFrame = V.Frame;
-        }
-        V.bLoopRoll = true;
-        AutoLoop(D, Beats);
+        FScopeLock L(&Audio->Lock);
+        V.SlipFrame = V.Frame;
+        if (AutoLoopLocked(D, Beats))
+            V.bLoopRoll = true;
+        else if (!V.bSlipMode.load(std::memory_order_relaxed))
+            V.SlipFrame = -1.0;
     }
-    else if (V.bLoopRoll.load())
+    else
     {
+        FScopeLock L(&Audio->Lock);
+        if (!V.bLoopRoll.load(std::memory_order_relaxed))
+            return;
         V.bLoopActive = false;
         V.bLoopRoll = false;
-        FScopeLock L(&Audio->Lock);
         if (V.SlipFrame >= 0.0)
         {
             V.Jump(V.SlipFrame);
@@ -1384,6 +1410,7 @@ void ABoothDeck::ResetManualState()
         return;
     {
         FScopeLock L(&Audio->Lock);
+        Audio->bManualMode = false;
         Audio->bBeatFxOn = false;
         Audio->BeatFx.Reset();
         for (int32 D = 0; D < UBoothAudio::Decks; ++D)
@@ -1421,7 +1448,16 @@ void ABoothDeck::InstantDouble(int32 DestDeck)
     const FBoothVoice& Src = Audio->Deck[SrcDeck];
     FBoothVoice& Dst = Audio->Deck[DestDeck];
     HoldBendDir[DestDeck] = 0;
+    const int32 Ticket = ++LoadTicket[DestDeck];
+    Ready[DestDeck] = Ticket;
+    Asked[DestDeck] = 0;
+    bSynced[DestDeck] = false;
+    bOwnCue[DestDeck] = bOwnCue[SrcDeck];
+    EndBeat[DestDeck] = EndBeat[SrcDeck];
+    OutAt[DestDeck] = OutAt[SrcDeck];
     On[DestDeck] = On[SrcDeck];
+    if (Audio->Lead == DestDeck)
+        Song = On[SrcDeck];
     {
         FScopeLock L(&Audio->Lock);
         Dst.Load(On[SrcDeck]);
@@ -2314,6 +2350,8 @@ void ABoothDeck::AutoMix(float Dt)
 void ABoothDeck::Tick(float Dt)
 {
     Super::Tick(Dt);
+    if (Audio)
+        Audio->bManualMode.store(Mode == 1, std::memory_order_relaxed);
     if (Roll.bArmed && !AtDecks())
         ReleaseRoll();
     for (int32 D = 0; D < UBoothAudio::Decks; ++D)

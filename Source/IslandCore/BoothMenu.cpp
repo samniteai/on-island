@@ -807,8 +807,11 @@ void FBoothMenu::Refound(const FString& Keep)
 void FBoothMenu::Open(bool bOn)
 {
     if (bOn)
+    {
+        CancelAllHolds();
         if (ABoothDeck* D = ABoothDeck::Get(Hud.Get()))
             D->ReleaseRoll();
+    }
     if (!Mixing())
         bQueue = bOn;
     if (bOn == bOpen)
@@ -1266,7 +1269,7 @@ bool FBoothMenu::HandleKeyDownEvent(FSlateApplication&, const FKeyEvent& E)
             {
                 if (Player->IsBentIn())
                 {
-                    ConsoleUI.ReleaseAllHolds(Hud.Get());
+                    CancelAllHolds();
                     Since = 0.f;
                 }
                 Player->ToggleBentIn();
@@ -1284,7 +1287,7 @@ bool FBoothMenu::HandleKeyDownEvent(FSlateApplication&, const FKeyEvent& E)
                 }
                 if (Player)
                 {
-                    ConsoleUI.ReleaseAllHolds(Hud.Get());
+                    CancelAllHolds();
                     Since = 0.f;
                     Player->SetBentIn(false);
                 }
@@ -1717,15 +1720,29 @@ void FBoothMenu::Tick(const float Dt, FSlateApplication& App, TSharedRef<ICursor
             Deck->GlideRoll(Dt);
     }
     if (!bOurInput)
+    {
+        CancelAllHolds();
         return;
+    }
+    if (ABoothDeck* Deck = ABoothDeck::Get(H); !Deck || Deck->Mode != 1 || bOpen || bAsk || SettingsUI.bOpen || Going >= 0)
+        CancelAllHolds();
     APlayerController* PC = H->GetOwningPlayerController();
     UGameViewportClient* V = H->GetWorld()->GetGameViewport();
     const TSharedPtr<SViewport> Pane = V->GetGameViewportWidget();
     if (!PC || !Pane)
-        return;
-    const TSharedPtr<SWindow> Window = V->GetWindow();
-    if (!App.IsActive() || (!GIsEditor && Window && App.GetActiveTopLevelWindow() && !Window->IsActive()))
     {
+        CancelAllHolds();
+        return;
+    }
+    const bool bHasViewportFocus = V->Viewport && V->Viewport->HasFocus();
+    if (bHadViewportFocus && !bHasViewportFocus)
+        CancelAllHolds();
+    bHadViewportFocus = bHasViewportFocus;
+    const TSharedPtr<SWindow> Window = V->GetWindow();
+    if (!App.IsActive() || (!GIsEditor && Window && App.GetActiveTopLevelWindow() && !Window->IsActive()) ||
+        (GIsEditor && Window && !Window->IsActive()))
+    {
+        CancelAllHolds();
         bRefreshInput = true;
         Drag = 0;
         bMenuPress = false;
@@ -3355,7 +3372,33 @@ void FBoothMenu::DrawFade(float W, float H, float Dt)
 
 void FBoothMenu::OpenSettings()
 {
+    CancelAllHolds();
     SettingsUI.Open(Hud.Get());
+}
+
+void FBoothMenu::CancelAllHolds()
+{
+    ABoothHud* H = Hud.Get();
+    ABoothDeck* D = H ? ABoothDeck::Get(H) : nullptr;
+    if (bCueKeyHeld)
+    {
+        bCueKeyHeld = false;
+        if (D)
+            D->Cue(CueKeyDeck, false);
+    }
+    if (bRollKeyHeld)
+    {
+        bRollKeyHeld = false;
+        if (D)
+            D->LoopRoll(RollKeyDeck, RollKeyBeats, false);
+    }
+    if (bBendKeyHeld)
+    {
+        bBendKeyHeld = false;
+        if (D)
+            D->SetPitchBendHold(BendKeyDeck, 0);
+    }
+    ConsoleUI.ReleaseAllHolds(H);
 }
 
 void FBoothMenu::DrawOverlay(float W, float H, float Dt)
@@ -3369,7 +3412,7 @@ void FBoothMenu::DrawOverlay(float W, float H, float Dt)
     ConsoleUI.bVisible = Player && Player->IsBentIn() && !Starting() && !bOpen && !bAsk && !SettingsUI.bOpen;
     if (bWasVisible && !ConsoleUI.bVisible)
     {
-        ConsoleUI.ReleaseAllHolds(P);
+        CancelAllHolds();
         if (!bOpen && !bAsk && !SettingsUI.bOpen)
             Since = 0.f;
     }

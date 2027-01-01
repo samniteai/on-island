@@ -380,7 +380,7 @@ struct FBoothVoice
         float X[2];
         if (bUseStretch)
         {
-            KeyLock->Step(P, Ch, Frames, Frame, Step * double(Spin), bLoop, InF, OutF, X[0], X[1]);
+            KeyLock->Step(P, Ch, Frames, Frame, Step * double(Spin), bLoop, InF, OutF, X[0], X[1], Step);
         }
         else
         {

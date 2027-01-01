@@ -462,6 +462,13 @@ static void TestProducerGateAndDualRouting()
     std::thread ThreadA(ProducerWorker, ProdA, std::ref(WritesA));
     std::thread ThreadB(ProducerWorker, ProdB, std::ref(WritesB));
 
+    // Wait until both worker threads have started and written at least one block before starting rapid handoffs
+    while (WritesA.load(std::memory_order_relaxed) == 0)
+        std::this_thread::yield();
+    Gate.Claim(ProdB);
+    while (WritesB.load(std::memory_order_relaxed) == 0)
+        std::this_thread::yield();
+
     float OutL[64], OutR[64], ML[64], MR[64], CL[64], CR[64];
     for (int Iter = 0; Iter < 1500; ++Iter)
     {
@@ -547,13 +554,187 @@ static void TestProducerGateAndDualRouting()
            "non-default Master + OsDefault Cue must succeed with external Master AUHAL");
 }
 
+static void TestKeyLockMismatchedSampleRatePitch()
+{
+    constexpr double SrcRate = 44100.0;
+    constexpr double OutRate = 48000.0;
+    constexpr double TargetHz = 440.0;
+    constexpr int64_t TotalSrcFrames = static_cast<int64_t>(SrcRate * 4.0);
+    std::vector<int16_t> Pcm(static_cast<size_t>(TotalSrcFrames * 2));
+    for (int64_t I = 0; I < TotalSrcFrames; ++I)
+    {
+        const double T = static_cast<double>(I) / SrcRate;
+        const int16_t S = static_cast<int16_t>(14000.0 * std::sin(2.0 * 3.14159265358979323846 * TargetHz * T));
+        Pcm[static_cast<size_t>(I * 2)] = S;
+        Pcm[static_cast<size_t>(I * 2 + 1)] = S;
+    }
+
+    BoothDsp::FKeyLockEngine Engine;
+    Engine.Init(static_cast<float>(OutRate));
+
+    auto MeasurePeakHz = [](const std::vector<float>& Samples, double Rate) -> double {
+        const size_t N = Samples.size();
+        auto EvalMag2 = [&](double FreqHz) -> double {
+            const double Omega = 2.0 * 3.14159265358979323846 * FreqHz / Rate;
+            double Re = 0.0, Im = 0.0;
+            for (size_t I = 0; I < N; ++I)
+            {
+                const double W = 0.5 * (1.0 - std::cos(2.0 * 3.14159265358979323846 * static_cast<double>(I) /
+                                                       static_cast<double>(N - 1)));
+                const double X = static_cast<double>(Samples[I]) * W;
+                const double Angle = Omega * static_cast<double>(I);
+                Re += X * std::cos(Angle);
+                Im -= X * std::sin(Angle);
+            }
+            return Re * Re + Im * Im;
+        };
+        double BestHz = 0.0;
+        double BestMag2 = -1.0;
+        for (double F = 300.0; F <= 600.0; F += 2.0)
+        {
+            const double M2 = EvalMag2(F);
+            if (M2 > BestMag2)
+            {
+                BestMag2 = M2;
+                BestHz = F;
+            }
+        }
+        const double FineLo = BestHz - 2.5;
+        const double FineHi = BestHz + 2.5;
+        for (double F = FineLo; F <= FineHi; F += 0.25)
+        {
+            const double M2 = EvalMag2(F);
+            if (M2 > BestMag2)
+            {
+                BestMag2 = M2;
+                BestHz = F;
+            }
+        }
+        return BestHz;
+    };
+
+    const double RateRatio = SrcRate / OutRate;
+    const double TestTempos[2] = {1.06, 0.94};
+    std::vector<float> Steady(16384, 0.f);
+    for (double Tempo : TestTempos)
+    {
+        Engine.Reset();
+        double Playhead = SrcRate * 0.5;
+        const double StepSpeed = RateRatio * Tempo;
+
+        GAllocCalls.store(0, std::memory_order_relaxed);
+        GCountAllocs.store(true, std::memory_order_release);
+        for (int32_t S = 0; S < 40000; ++S)
+        {
+            float OutL = 0.f, OutR = 0.f;
+            Engine.Step(Pcm.data(), 2, TotalSrcFrames, Playhead, StepSpeed, false, -1.0, -1.0, OutL, OutR, RateRatio);
+            Expect(IsFiniteStereo(OutL, OutR), "mismatched-rate KeyLock output must be finite");
+            if (S >= 16384 && S < 16384 + static_cast<int32_t>(Steady.size()))
+                Steady[static_cast<size_t>(S - 16384)] = OutL;
+        }
+        GCountAllocs.store(false, std::memory_order_release);
+        Expect(GAllocCalls.load(std::memory_order_relaxed) == 0,
+               "mismatched-rate KeyLock Step() must perform zero heap allocations");
+
+        const double PeakHz = MeasurePeakHz(Steady, OutRate);
+        Expect(std::abs(PeakHz - TargetHz) <= 2.0,
+               "44.1 kHz -> 48 kHz Key Lock peak frequency must be 440 Hz +/- 2 Hz at non-1.0 tempo");
+    }
+}
+
+static void TestBeatFxBypassHistoryAndSlipRollIsolation()
+{
+    constexpr float Rate = 48000.f;
+    constexpr float Bps = 2.0f; // 120 BPM -> 1 beat = 0.5 s = 24,000 samples
+    constexpr float DivBeats = 0.25f; // 1/4 beat = 0.125 s = 6,000 samples
+    constexpr int32_t RollSamples = 6000;
+
+    BoothFxRack::FBoothBeatFx BeatFx;
+    BeatFx.Prepare(Rate);
+
+    // 1. Bypassed history warm-up before the very first Slip Roll (never called Process() beforehand)
+    // Feed a distinctive pattern via RecordHistory() for 12,000 samples (2x roll length), then verify first Slip Roll
+    // immediately reproduces that exact recorded waveform (not zeros) with zero heap allocations.
+    std::vector<float> ExpectedL(RollSamples);
+    std::vector<float> ExpectedR(RollSamples);
+
+    GAllocCalls.store(0, std::memory_order_relaxed);
+    GCountAllocs.store(true, std::memory_order_release);
+    for (int32_t I = 0; I < RollSamples * 2; ++I)
+    {
+        const float SigL = 0.6f * std::sin(2.f * BoothFxRack::Pi * 330.f * static_cast<float>(I) / Rate);
+        const float SigR = 0.5f * std::cos(2.f * BoothFxRack::Pi * 550.f * static_cast<float>(I) / Rate);
+        BeatFx.RecordHistory(SigL, SigR);
+        if (I >= RollSamples)
+        {
+            ExpectedL[static_cast<size_t>(I - RollSamples)] = SigL;
+            ExpectedR[static_cast<size_t>(I - RollSamples)] = SigR;
+        }
+    }
+
+    // Engage Slip Roll for > 5.5 seconds (264,000 samples > 4.2 s BufL/BufR wrap!) while feeding a totally different
+    // live signal (-0.75f / +0.75f DC-ish / high-freq marker) into Process().
+    constexpr int32_t TotalRollRun = 264000; // 5.5 seconds at 48 kHz
+    double EarlyErr = 0.0;
+    double LateErr = 0.0;
+    double LateEnergy = 0.0;
+    for (int32_t S = 0; S < TotalRollRun; ++S)
+    {
+        // Live audio while Slip Roll is held: distinct constant marker far from the captured sine/cosine
+        float L = -0.8f;
+        float R = 0.8f;
+        BeatFx.Process(static_cast<int32_t>(BoothFxRack::EBeatFxType::SlipRoll), true, 1.0f, Bps, DivBeats, L, R);
+        Expect(IsFiniteStereo(L, R), "SlipRoll output must stay finite");
+
+        const int32_t Phase = S % RollSamples;
+        // After Wet settles (1/0.003 ~ 333 samples, so by S >= 6000 Wet > 0.999999)
+        if (S >= RollSamples && S < RollSamples * 2)
+            EarlyErr += std::abs(L - ExpectedL[static_cast<size_t>(Phase)]) +
+                        std::abs(R - ExpectedR[static_cast<size_t>(Phase)]);
+        // Past 5.0 seconds (S >= 240,000, well after the 4.2 s BufL/BufR ring buffer wrapped around!)
+        if (S >= 240000 && S < 240000 + RollSamples)
+        {
+            LateErr += std::abs(L - ExpectedL[static_cast<size_t>(Phase)]) +
+                       std::abs(R - ExpectedR[static_cast<size_t>(Phase)]);
+            LateEnergy += L * L + R * R;
+        }
+    }
+
+    GCountAllocs.store(false, std::memory_order_release);
+    Expect(GAllocCalls.load(std::memory_order_relaxed) == 0,
+           "RecordHistory() and SlipRoll Process() must perform zero heap allocations");
+    Expect(EarlyErr / static_cast<double>(RollSamples) < 1e-4,
+           "first Slip Roll after bypassed RecordHistory() must immediately emit recorded audio, not zeros");
+    Expect(LateEnergy > 100.0, "Slip Roll must remain audible past 5 seconds");
+    Expect(LateErr / static_cast<double>(RollSamples) < 1e-4,
+           "Slip Roll capture must repeat unchanged past 5 seconds after history ring wraps");
+
+    // 2. Verify live audio continued writing into BufL/BufR during Slip Roll: releasing and re-triggering Slip Roll
+    // must now capture the live marker (-0.8f / +0.8f) that arrived while the first Slip Roll was active!
+    float DisengageL = -0.8f, DisengageR = 0.8f;
+    BeatFx.Process(static_cast<int32_t>(BoothFxRack::EBeatFxType::SlipRoll), false, 1.0f, Bps, DivBeats, DisengageL,
+                   DisengageR);
+    double ReTriggerErr = 0.0;
+    for (int32_t S = 0; S < 6000; ++S)
+    {
+        float L = 0.0f, R = 0.0f;
+        BeatFx.Process(static_cast<int32_t>(BoothFxRack::EBeatFxType::SlipRoll), true, 1.0f, Bps, DivBeats, L, R);
+        if (S >= 3000)
+            ReTriggerErr += std::abs(L - (-0.8f)) + std::abs(R - 0.8f);
+    }
+    Expect(ReTriggerErr / 3000.0 < 1e-3,
+           "live history ring must keep advancing during Slip Roll so next capture hears live audio");
+}
+
 int main()
 {
     TestSettings();
     TestKeyLockAccuracyZeroAllocAndLoops();
+    TestKeyLockMismatchedSampleRatePitch();
     TestCrossfaderCurves();
     TestSlipRollAndInstantDoubles();
     TestColorFxAndBeatFx();
+    TestBeatFxBypassHistoryAndSlipRollIsolation();
     TestRingBuffers();
     TestProducerGateAndDualRouting();
     return 0;

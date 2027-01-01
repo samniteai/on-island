@@ -223,6 +223,7 @@ public:
     std::atomic<float> Master{1.f}, LoudL{0.f},
         LoudR{0.f}; // the two sides of what leaves the mixer, for the level lights
     // Opt-in Beat FX & Headphone Cue (PFL) controls (completely inert when off)
+    std::atomic<bool> bManualMode{false};
     std::atomic<int32> BeatFxType{0}, BeatFxTarget{2}, BeatFxDivIdx{4}; // Target: 0=Deck1, 1=Deck2, 2=Master
     std::atomic<float> BeatFxDepth{0.5f};
     std::atomic<bool> bBeatFxOn{false};
@@ -514,6 +515,7 @@ public:
 private:
     bool bDeparting = false;
     friend struct FBoothCarry;
+    bool AutoLoopLocked(int32 D, float Beats);
     void StartFirst();
     void Put(TSharedPtr<FBoothSong> S, int32 Ticket, double StartAt, int32 D, bool bGo);
     double LoopFrom = 0, LoopTo = 0; // on the start screen the opening song goes round between these two

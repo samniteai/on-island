@@ -2,6 +2,7 @@
 #include "BoothCueAudio.h"
 #include "BoothDeck.h"
 #include "BoothFx.h"
+#include "BoothMenu.h"
 #include "BoothMidi.h"
 #include "BoothPlayer.h"
 #include "BoothScreens.h"
@@ -102,7 +103,12 @@ void FBoothSettings::Apply(const UObject* World)
         const int32 PrevMode = Deck->Mode;
         Deck->Mode = Data.MixMode;
         if (PrevMode == 1 && Data.MixMode == 0)
+        {
+            if (FBoothMenu* Menu = ABoothHud::Menu(World))
+                Menu->CancelAllHolds();
+            Deck->LetGo();
             Deck->ResetManualState();
+        }
         Deck->SetTempoRangeIndex(Data.TempoRangeIndex);
         Deck->SetCrossfaderCurve(Data.CrossfaderCurve);
         Deck->SetCueMix(Data.CueMix);
@@ -110,8 +116,9 @@ void FBoothSettings::Apply(const UObject* World)
         Deck->SetSplitCue(Data.bSplitCue);
         if (Deck->Audio)
         {
+            Deck->Audio->bManualMode.store(Data.MixMode == 1, std::memory_order_relaxed);
             Deck->Audio->BeatFxDepth = Data.BeatFxWetDry;
-            if (Data.MixMode == 1)
+            if (PrevMode == 0 && Data.MixMode == 1)
             {
                 for (int32 D = 0; D < UBoothAudio::Decks; ++D)
                 {

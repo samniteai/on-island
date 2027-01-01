@@ -352,6 +352,10 @@ namespace BoothFxRack
         std::vector<float> BufL, BufR;
         int32_t WriteAt = 0;
 
+        // Isolated Slip Roll capture buffer (preallocated in Init/Prepare, zero allocs in Process)
+        std::vector<float> RollBufL, RollBufR;
+        int32_t LastType = -1;
+
         // Echo/Delay filter state
         float Lp[2] = {};
 
@@ -381,6 +385,8 @@ namespace BoothFxRack
             const int32_t MaxSamples = static_cast<int32_t>(Rate * 4.2f);
             BufL.assign(MaxSamples, 0.f);
             BufR.assign(MaxSamples, 0.f);
+            RollBufL.assign(MaxSamples, 0.f);
+            RollBufR.assign(MaxSamples, 0.f);
             WriteAt = 0;
             const int32_t CombLens[4] = {
                 static_cast<int32_t>(Rate * 0.0313f),
@@ -398,10 +404,13 @@ namespace BoothFxRack
             bInit = true;
         }
 
+        void Prepare(float InRate) { Init(InRate); }
+
         void Reset()
         {
             Wet = 0.f;
             bWasOn = false;
+            LastType = -1;
             std::memset(Lp, 0, sizeof(Lp));
             std::memset(Ap, 0, sizeof(Ap));
             LfoPhase = 0.f;
@@ -410,12 +419,27 @@ namespace BoothFxRack
             BrakeSpeed = 1.0f;
             std::fill(BufL.begin(), BufL.end(), 0.f);
             std::fill(BufR.begin(), BufR.end(), 0.f);
+            std::fill(RollBufL.begin(), RollBufL.end(), 0.f);
+            std::fill(RollBufR.begin(), RollBufR.end(), 0.f);
             for (int32_t I = 0; I < 4; ++I)
             {
                 std::fill(Comb[I].begin(), Comb[I].end(), 0.f);
                 CombAt[I] = 0;
                 CombLp[I] = 0.f;
             }
+        }
+
+        /** Minimal bypassed history warm-up (2 writes + ring wrap) so first Slip Roll / Echo / Brake hits live audio. */
+        inline void RecordHistory(float InL, float InR)
+        {
+            const int32_t BufN = static_cast<int32_t>(BufL.size());
+            if (BufN <= 0)
+                return;
+            bWasOn = false;
+            BufL[WriteAt] = InL;
+            BufR[WriteAt] = InR;
+            if (++WriteAt >= BufN)
+                WriteAt = 0;
         }
 
         void Process(int32_t Type, bool bOn, float Depth, float BeatsPerSec, float DivisionBeats, float& L, float& R)
@@ -434,15 +458,29 @@ namespace BoothFxRack
                 static_cast<int32_t>(ClampF(DivSec * Rate, 64.f, static_cast<float>(BufN - 4)));
 
             // Detect rising edge of bOn for stateful capture FX (Slip Roll, Vinyl Brake)
-            if (bOn && !bWasOn)
+            const bool bRisingEdge = bOn && !bWasOn;
+            const bool bEnteredSlipRoll =
+                bOn && static_cast<EBeatFxType>(Type) == EBeatFxType::SlipRoll && (!bWasOn || LastType != Type);
+            if (bRisingEdge)
             {
-                RollLen = DivSamples;
-                RollStart = (WriteAt - RollLen + BufN) % BufN;
-                RollPos = 0;
                 BrakeRead = static_cast<double>(WriteAt);
                 BrakeSpeed = 1.0f;
             }
+            if (bEnteredSlipRoll)
+            {
+                const int32_t RollCap = static_cast<int32_t>(RollBufL.size());
+                RollLen = std::max(64, std::min(DivSamples, std::min(BufN, RollCap)));
+                RollStart = (WriteAt - RollLen + BufN) % BufN;
+                RollPos = 0;
+                for (int32_t I = 0; I < RollLen; ++I)
+                {
+                    const int32_t Src = (RollStart + I) % BufN;
+                    RollBufL[I] = BufL[Src];
+                    RollBufR[I] = BufR[Src];
+                }
+            }
             bWasOn = bOn;
+            LastType = Type;
 
             // Always keep the history buffer warm for Slip Roll / Vinyl Brake / Flanger
             const float InL = L, InR = R;
@@ -562,11 +600,12 @@ namespace BoothFxRack
             {
                 BufL[CurWrite] = InL;
                 BufR[CurWrite] = InR;
-                const int32_t Len = std::max(64, RollLen);
-                const int32_t Idx = (RollStart + RollPos) % BufN;
-                RollPos = (RollPos + 1) % Len;
-                OutL = LerpF(InL, BufL[Idx], Wet);
-                OutR = LerpF(InR, BufR[Idx], Wet);
+                const int32_t RollCap = static_cast<int32_t>(RollBufL.size());
+                const int32_t Len = std::max(64, std::min(RollLen, RollCap));
+                const int32_t Idx = RollPos < Len ? RollPos : 0;
+                RollPos = (Idx + 1) % Len;
+                OutL = LerpF(InL, RollBufL[Idx], Wet);
+                OutR = LerpF(InR, RollBufR[Idx], Wet);
                 break;
             }
             case EBeatFxType::Trans:
