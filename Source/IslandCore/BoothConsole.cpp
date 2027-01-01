@@ -66,7 +66,12 @@ namespace
         Act_BeatFxType,
         Act_BeatFxTarget,
         Act_BeatFxDiv,
+        Act_RmxSceneMode,
+        Act_RmxIsoMode,
+        Act_RmxXPadVoice,
+        Act_RmxReleaseMode,
         Act_RmxReleaseFx,
+        Act_CdjScreenTouch,
         Act_ToggleHelp,
         // Continuous controls
         Act_TempoFader = 100,
@@ -82,6 +87,12 @@ namespace
         Act_CueMix,
         Act_CueGain,
         Act_BeatFxDepth,
+        Act_RmxSceneDepth,
+        Act_RmxSceneSub,
+        Act_RmxIsoLow,
+        Act_RmxIsoMid,
+        Act_RmxIsoHigh,
+        Act_RmxXPadPitch,
         Act_RmxXPad,
         Act_JogPlatter,
     };
@@ -210,11 +221,32 @@ FString FBoothConsole::FormatReadout(const ABoothDeck* Deck, const FControlHit& 
                                UTF8_TO_TCHAR(BoothFxRack::BeatFxName(Deck->Audio->BeatFxType.load())),
                                FMath::RoundToInt(Deck->Audio->BeatFxDepth.load() * 100.f),
                                UTF8_TO_TCHAR(BoothFxRack::BeatDivisionLabel(Deck->Audio->BeatFxDivIdx.load())));
+    case Act_RmxSceneDepth:
+        return FString::Printf(TEXT("RMX SCENE %s: %d%%"),
+                               UTF8_TO_TCHAR(BoothFxRack::RmxSceneModeName(Deck->Audio->RmxSceneMode.load())),
+                               FMath::RoundToInt(Deck->Audio->RmxSceneDepth.load() * 100.f));
+    case Act_RmxSceneSub:
+        return FString::Printf(TEXT("RMX SCENE SUB: %d%%"),
+                               FMath::RoundToInt(Deck->Audio->RmxSceneSub.load() * 100.f));
+    case Act_RmxIsoLow:
+        return FString::Printf(TEXT("RMX ISO %s LOW: %d%%"),
+                               UTF8_TO_TCHAR(BoothFxRack::RmxIsoModeName(Deck->Audio->RmxIsoMode.load())),
+                               FMath::RoundToInt(Deck->Audio->RmxIsoLow.load() * 100.f));
+    case Act_RmxIsoMid:
+        return FString::Printf(TEXT("RMX ISO %s MID: %d%%"),
+                               UTF8_TO_TCHAR(BoothFxRack::RmxIsoModeName(Deck->Audio->RmxIsoMode.load())),
+                               FMath::RoundToInt(Deck->Audio->RmxIsoMid.load() * 100.f));
+    case Act_RmxIsoHigh:
+        return FString::Printf(TEXT("RMX ISO %s HIGH: %d%%"),
+                               UTF8_TO_TCHAR(BoothFxRack::RmxIsoModeName(Deck->Audio->RmxIsoMode.load())),
+                               FMath::RoundToInt(Deck->Audio->RmxIsoHigh.load() * 100.f));
+    case Act_RmxXPadPitch:
+        return FString::Printf(TEXT("RMX X-PAD PITCH: %+.1f ST"), Deck->Audio->RmxXPadPitch.load());
     case Act_RmxXPad:
-        return FString::Printf(TEXT("RMX X-PAD: %s %d%% (%s BEAT)"),
-                               UTF8_TO_TCHAR(BoothFxRack::BeatFxName(Deck->Audio->BeatFxType.load())),
-                               FMath::RoundToInt(Deck->Audio->BeatFxDepth.load() * 100.f),
-                               UTF8_TO_TCHAR(BoothFxRack::BeatDivisionLabel(Deck->Audio->BeatFxDivIdx.load())));
+        return FString::Printf(TEXT("RMX X-PAD %s: %d%% (%+.1f ST)"),
+                               UTF8_TO_TCHAR(BoothFxRack::RmxXPadVoiceName(Deck->Audio->RmxXPadVoice.load())),
+                               FMath::RoundToInt(Deck->Audio->RmxXPadPos.load() * 100.f),
+                               Deck->Audio->RmxXPadPitch.load());
     case Act_JogPlatter:
         return Holds.bDragging
                    ? (Holds.bHoldJogTop ? FString::Printf(TEXT("DECK %d JOG: SCRATCH (PLATTER)"), C.Deck + 1)
@@ -342,6 +374,7 @@ FBoothConsole::FControlHit FBoothConsole::MakeControlHitFrom3D(const ABoothDeck*
     case EControlZoneAction::Quantize: H.Action = Act_Quantize; break;
     case EControlZoneAction::InstantDouble: H.Action = Act_InstantDouble; break;
     case EControlZoneAction::LoadTrack: H.Action = Act_LoadTrack; break;
+    case EControlZoneAction::CdjScreen: H.Action = Act_CdjScreenTouch; break;
     case EControlZoneAction::JogScratch:
     case EControlZoneAction::JogNudge: H.Action = Act_JogPlatter; break;
     case EControlZoneAction::KillHigh: H.Action = Act_KillHigh; break;
@@ -355,6 +388,10 @@ FBoothConsole::FControlHit FBoothConsole::MakeControlHitFrom3D(const ABoothDeck*
     case EControlZoneAction::BeatFxType: H.Action = Act_BeatFxType; break;
     case EControlZoneAction::BeatFxTarget: H.Action = Act_BeatFxTarget; break;
     case EControlZoneAction::BeatFxDiv: H.Action = Act_BeatFxDiv; break;
+    case EControlZoneAction::RmxSceneMode: H.Action = Act_RmxSceneMode; break;
+    case EControlZoneAction::RmxIsoMode: H.Action = Act_RmxIsoMode; break;
+    case EControlZoneAction::RmxXPadVoice: H.Action = Act_RmxXPadVoice; break;
+    case EControlZoneAction::RmxReleaseMode: H.Action = Act_RmxReleaseMode; break;
     case EControlZoneAction::RmxReleaseFx: H.Action = Act_RmxReleaseFx; break;
     case EControlZoneAction::TempoFader:
         H.Action = Act_TempoFader;
@@ -423,6 +460,37 @@ FBoothConsole::FControlHit FBoothConsole::MakeControlHitFrom3D(const ABoothDeck*
         H.Action = Act_BeatFxDepth;
         H.DefaultValue = 0.5f;
         H.Value = (Deck && Deck->Audio) ? Deck->Audio->BeatFxDepth.load() : 0.5f;
+        break;
+    case EControlZoneAction::RmxSceneDepth:
+        H.Action = Act_RmxSceneDepth;
+        H.DefaultValue = 0.f;
+        H.Value = (Deck && Deck->Audio) ? Deck->Audio->RmxSceneDepth.load() : 0.f;
+        break;
+    case EControlZoneAction::RmxSceneSub:
+        H.Action = Act_RmxSceneSub;
+        H.DefaultValue = 0.5f;
+        H.Value = (Deck && Deck->Audio) ? Deck->Audio->RmxSceneSub.load() : 0.5f;
+        break;
+    case EControlZoneAction::RmxIsoLow:
+        H.Action = Act_RmxIsoLow;
+        H.DefaultValue = 0.5f;
+        H.Value = (Deck && Deck->Audio) ? Deck->Audio->RmxIsoLow.load() : 0.5f;
+        break;
+    case EControlZoneAction::RmxIsoMid:
+        H.Action = Act_RmxIsoMid;
+        H.DefaultValue = 0.5f;
+        H.Value = (Deck && Deck->Audio) ? Deck->Audio->RmxIsoMid.load() : 0.5f;
+        break;
+    case EControlZoneAction::RmxIsoHigh:
+        H.Action = Act_RmxIsoHigh;
+        H.DefaultValue = 0.5f;
+        H.Value = (Deck && Deck->Audio) ? Deck->Audio->RmxIsoHigh.load() : 0.5f;
+        break;
+    case EControlZoneAction::RmxXPadPitch:
+        H.Action = Act_RmxXPadPitch;
+        H.DefaultValue = 0.5f;
+        H.Value = (Deck && Deck->Audio) ? FMath::Clamp((Deck->Audio->RmxXPadPitch.load() + 12.f) / 24.f, 0.f, 1.f)
+                                        : 0.5f;
         break;
     case EControlZoneAction::RmxXPad:
         H.Action = Act_RmxXPad;
@@ -509,9 +577,33 @@ FString FBoothConsole::FormatDiegeticTooltip(const ABoothDeck* Deck, const Booth
             ValueStr = FString::Printf(TEXT("%s BEAT"),
                                        UTF8_TO_TCHAR(BoothFxRack::BeatDivisionLabel(Deck->Audio->BeatFxDivIdx.load())));
             break;
-        case EControlZoneAction::RmxReleaseFx:
-            ValueStr = Holds.bHoldRmxReleaseFx ? TEXT("VINYL BRAKE ACTIVE") : TEXT("VINYL BRAKE");
+        case EControlZoneAction::RmxSceneMode:
+            ValueStr = UTF8_TO_TCHAR(BoothFxRack::RmxSceneModeName(Deck->Audio->RmxSceneMode.load()));
             break;
+        case EControlZoneAction::RmxIsoMode:
+            ValueStr = UTF8_TO_TCHAR(BoothFxRack::RmxIsoModeName(Deck->Audio->RmxIsoMode.load()));
+            break;
+        case EControlZoneAction::RmxXPadVoice:
+            ValueStr = UTF8_TO_TCHAR(BoothFxRack::RmxXPadVoiceName(Deck->Audio->RmxXPadVoice.load()));
+            break;
+        case EControlZoneAction::RmxReleaseMode:
+            ValueStr = UTF8_TO_TCHAR(BoothFxRack::RmxReleaseModeName(Deck->Audio->RmxReleaseMode.load()));
+            break;
+        case EControlZoneAction::RmxReleaseFx:
+            ValueStr = FString::Printf(
+                TEXT("%s%s"), UTF8_TO_TCHAR(BoothFxRack::RmxReleaseModeName(Deck->Audio->RmxReleaseMode.load())),
+                Holds.bHoldRmxReleaseFx ? TEXT(" ACTIVE") : TEXT(""));
+            break;
+        case EControlZoneAction::CdjScreen:
+        {
+            const ABoothScreens* Sc = ABoothScreens::Get(Deck);
+            const ECdjScreenTab Tab = Sc ? Sc->GetDeckScreenTab(D) : ECdjScreenTab::Perform;
+            FCdjScreenRect HitRect;
+            if (HitTestCdjScreen(Tab, Z.LocalU, Z.LocalV, HitRect))
+                return FString::Printf(TEXT("D%d SCREEN  |  %s  |  Click"), D + 1, UTF8_TO_TCHAR(HitRect.Label));
+            ValueStr = Tab == ECdjScreenTab::Prefs ? TEXT("PREFS") : (Tab == ECdjScreenTab::Browse ? TEXT("BROWSE") : TEXT("PERFORM"));
+            break;
+        }
         default:
             ValueStr = UTF8_TO_TCHAR(HardwareUnitShortName(Z.Unit));
             break;
@@ -704,8 +796,21 @@ void FBoothConsole::Draw3D(ABoothHud* Hud, ABoothDeck* Deck, float W, float H, f
             {
                 if (Z.Action == Active.Zone.Action && Z.Deck == Active.Zone.Deck && Z.Arg == Active.Zone.Arg)
                 {
+                    FControlZone DrawZone = Z;
+                    if (Z.Action == EControlZoneAction::CdjScreen)
+                    {
+                        const int32 D = Z.Deck >= 0 ? (Z.Deck & 1) : 0;
+                        FCdjScreenRect HitRect;
+                        if (HitTestCdjScreen(Sc->GetDeckScreenTab(D), Active.Zone.LocalU, Active.Zone.LocalV, HitRect))
+                        {
+                            DrawZone.U0 = Z.U0 + HitRect.X0 * (Z.U1 - Z.U0);
+                            DrawZone.U1 = Z.U0 + HitRect.X1 * (Z.U1 - Z.U0);
+                            DrawZone.V0 = Z.V0 + HitRect.Y0 * (Z.V1 - Z.V0);
+                            DrawZone.V1 = Z.V0 + HitRect.Y1 * (Z.V1 - Z.V0);
+                        }
+                    }
                     FVec3 ZWorld[4];
-                    ZoneToWorldCorners(*S, Z, ZWorld);
+                    ZoneToWorldCorners(*S, DrawZone, ZWorld);
                     FVector2D ZScr[4];
                     if (Project(ZWorld[0], ZScr[0]) && Project(ZWorld[1], ZScr[1]) && Project(ZWorld[2], ZScr[2]) &&
                         Project(ZWorld[3], ZScr[3]))
@@ -1195,11 +1300,26 @@ void FBoothConsole::ApplyContinuous(const UObject* World, const FControlHit& C, 
     case Act_BeatFxDepth:
         Deck->Audio->BeatFxDepth = Norm;
         break;
+    case Act_RmxSceneDepth:
+        Deck->Audio->RmxSceneDepth = Norm;
+        break;
+    case Act_RmxSceneSub:
+        Deck->Audio->RmxSceneSub = Norm;
+        break;
+    case Act_RmxIsoLow:
+        Deck->Audio->RmxIsoLow = Norm;
+        break;
+    case Act_RmxIsoMid:
+        Deck->Audio->RmxIsoMid = Norm;
+        break;
+    case Act_RmxIsoHigh:
+        Deck->Audio->RmxIsoHigh = Norm;
+        break;
+    case Act_RmxXPadPitch:
+        Deck->Audio->RmxXPadPitch = (Norm - 0.5f) * 24.f;
+        break;
     case Act_RmxXPad:
-        Deck->Audio->BeatFxDepth = Norm;
-        Deck->Audio->BeatFxDivIdx =
-            FMath::Clamp(FMath::RoundToInt(Norm * (BoothFxRack::NumBeatDivisions - 1)), 0,
-                         BoothFxRack::NumBeatDivisions - 1);
+        Deck->Audio->RmxXPadPos = Norm;
         break;
     default:
         break;
@@ -1345,15 +1465,25 @@ void FBoothConsole::TriggerButton(const UObject* World, const FControlHit& C, bo
     case Act_BeatFxDiv:
         Deck->Audio->BeatFxDivIdx = (Deck->Audio->BeatFxDivIdx.load() + 1) % BoothFxRack::NumBeatDivisions;
         break;
+    case Act_RmxSceneMode:
+        Deck->Audio->RmxSceneMode =
+            (Deck->Audio->RmxSceneMode.load() + 1) % static_cast<int32>(BoothFxRack::ERmxSceneMode::Count);
+        break;
+    case Act_RmxIsoMode:
+        Deck->Audio->RmxIsoMode =
+            (Deck->Audio->RmxIsoMode.load() + 1) % static_cast<int32>(BoothFxRack::ERmxIsoMode::Count);
+        break;
+    case Act_RmxXPadVoice:
+        Deck->Audio->RmxXPadVoice =
+            (Deck->Audio->RmxXPadVoice.load() + 1) % static_cast<int32>(BoothFxRack::ERmxXPadVoice::Count);
+        break;
+    case Act_RmxReleaseMode:
+        Deck->Audio->RmxReleaseMode =
+            (Deck->Audio->RmxReleaseMode.load() + 1) % static_cast<int32>(BoothFxRack::ERmxReleaseMode::Count);
+        break;
     case Act_RmxReleaseFx:
-        if (!Holds.bHoldRmxReleaseFx)
-        {
-            Holds.SavedFxType = Deck->Audio->BeatFxType.load();
-            Holds.bSavedFxWasOn = Deck->Audio->bBeatFxOn.load();
-            Holds.bHoldRmxReleaseFx = true;
-        }
-        Deck->Audio->BeatFxType = static_cast<int32>(BoothFxRack::EBeatFxType::VinylBrake);
-        Deck->Audio->bBeatFxOn = true;
+        Holds.bHoldRmxReleaseFx = true;
+        Deck->Audio->bRmxReleaseHeld = true;
         break;
     default:
         break;
@@ -1374,6 +1504,96 @@ bool FBoothConsole::HandleMouseDown(const UObject* World, FVector2D Mouse, bool 
         ABoothDeck* Deck = ABoothDeck::Get(World);
         if (!Deck || !Deck->Audio)
             return false;
+        if (Hit.Zone.Action == BoothConsoleMath::EControlZoneAction::CdjScreen)
+        {
+            if (bRightButton)
+                return false;
+            ABoothScreens* Sc = ABoothScreens::Get(World);
+            const int32 D = Hit.Zone.Deck >= 0 ? (Hit.Zone.Deck & 1) : 0;
+            Deck->ActiveDeck = D;
+            const BoothConsoleMath::ECdjScreenTab Tab =
+                Sc ? Sc->GetDeckScreenTab(D) : BoothConsoleMath::ECdjScreenTab::Perform;
+            BoothConsoleMath::FCdjScreenRect Rect;
+            if (!BoothConsoleMath::HitTestCdjScreen(Tab, Hit.Zone.LocalU, Hit.Zone.LocalV, Rect))
+                return true;
+            using Btn = BoothConsoleMath::ECdjScreenButton;
+            switch (Rect.Id)
+            {
+            case Btn::TabPerform:
+                if (Sc) Sc->SetDeckScreenTab(D, BoothConsoleMath::ECdjScreenTab::Perform);
+                break;
+            case Btn::TabPrefs:
+                if (Sc) Sc->SetDeckScreenTab(D, BoothConsoleMath::ECdjScreenTab::Prefs);
+                break;
+            case Btn::TabBrowse:
+            case Btn::PrefOpenBrowse:
+            case Btn::BrowseOpenLibrary:
+                PendingLoadDeck = D;
+                if (FBoothMenu* Menu = ABoothHud::Menu(World))
+                    Menu->Open(true);
+                break;
+            case Btn::PerfKeyLock:
+            case Btn::PrefKeyLock:
+                Deck->SetKeyLock(D, !Deck->Audio->Deck[D].bKeyLock.load());
+                break;
+            case Btn::PerfSlip:
+                Deck->SetSlip(D, !Deck->Audio->Deck[D].bSlipMode.load());
+                break;
+            case Btn::PerfQuantize:
+            case Btn::PrefQuantize:
+                Deck->SetQuantize(D, !Deck->bQuantize[D]);
+                break;
+            case Btn::PerfPfl:
+                Deck->SetCuePfl(D, !Deck->Audio->Deck[D].bCuePfl.load());
+                break;
+            case Btn::PerfColorFx:
+            case Btn::PrefFilterMode:
+                Deck->SetColorFxMode(D, (Deck->Audio->Deck[D].ColorFxMode.load() + 1) %
+                                            static_cast<int32>(BoothFxRack::EColorFxMode::Count));
+                break;
+            case Btn::PerfBeatFx:
+                Deck->ToggleBeatFx();
+                break;
+            case Btn::PrefCueRouting:
+            {
+                auto& Cfg = FBoothSettings::Get().Data;
+                Cfg.AudioOutputMode = (Cfg.AudioOutputMode + 1) % 3;
+                FBoothSettings::Get().Save();
+                FBoothSettings::Get().Apply(World);
+                break;
+            }
+            case Btn::PrefSplitCue:
+                Deck->SetSplitCue(!Deck->Audio->bSplitCue.load());
+                break;
+            case Btn::PrefCueMixDown:
+                Deck->SetCueMix(FMath::Clamp(Deck->Audio->CueMix.load() - 0.1f, 0.f, 1.f));
+                break;
+            case Btn::PrefCueMixUp:
+                Deck->SetCueMix(FMath::Clamp(Deck->Audio->CueMix.load() + 0.1f, 0.f, 1.f));
+                break;
+            case Btn::PrefFilterRes:
+            {
+                const float Cur = Deck->Audio->Deck[D].ColorRes.load();
+                const float Next = Cur < 0.3f ? 0.35f : (Cur < 0.6f ? 0.65f : (Cur < 0.85f ? 0.90f : 0.15f));
+                Deck->SetColorResonance(D, Next);
+                break;
+            }
+            case Btn::PrefTempoRange:
+                Deck->SetTempoRangeIndex((Deck->TempoRangeIndex + 1) % 4);
+                break;
+            case Btn::PrefCrossCurve:
+                Deck->SetCrossfaderCurve((Deck->CrossfaderCurve + 1) %
+                                         static_cast<int32>(BoothDsp::ECrossfaderCurve::Count));
+                FBoothSettings::Get().Data.CrossfaderCurve = Deck->CrossfaderCurve;
+                FBoothSettings::Get().Save();
+                break;
+            default:
+                break;
+            }
+            if (Sc)
+                Sc->MarkScreenDirty(D);
+            return true;
+        }
         const FControlHit C = MakeControlHitFrom3D(Deck, Hit.Zone);
         if (bRightButton && C.Action != Act_HotCue)
             return false;
@@ -1405,12 +1625,8 @@ bool FBoothConsole::HandleMouseDown(const UObject* World, FVector2D Mouse, bool 
         }
         if (C.Action == Act_RmxXPad)
         {
-            if (!Holds.bHoldRmxXPad)
-            {
-                Holds.bSavedFxWasOn = Deck->Audio->bBeatFxOn.load();
-                Holds.bHoldRmxXPad = true;
-            }
-            Deck->Audio->bBeatFxOn = true;
+            Holds.bHoldRmxXPad = true;
+            Deck->Audio->bRmxXPadOn = true;
             DragAccumValue = C.Value;
             ApplyContinuous(World, C, DragAccumValue);
         }
@@ -1550,16 +1766,13 @@ void FBoothConsole::ReleaseAllHolds(const UObject* World)
             if (Deck)
                 Deck->Hand(D, false);
         },
-        [&](int32 SavedType, bool bWasOn) {
+        [&](int32, bool) {
             if (Deck && Deck->Audio)
-            {
-                Deck->Audio->BeatFxType = SavedType;
-                Deck->Audio->bBeatFxOn = bWasOn;
-            }
+                Deck->Audio->bRmxReleaseHeld = false;
         },
-        [&](bool bWasOn) {
+        [&](bool) {
             if (Deck && Deck->Audio)
-                Deck->Audio->bBeatFxOn = bWasOn;
+                Deck->Audio->bRmxXPadOn = false;
         });
     bDragging3D = false;
 }

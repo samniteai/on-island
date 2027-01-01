@@ -222,11 +222,21 @@ public:
     std::atomic<int32> Lead{0}; // the deck the room is dancing to
     std::atomic<float> Master{1.f}, LoudL{0.f},
         LoudR{0.f}; // the two sides of what leaves the mixer, for the level lights
-    // Opt-in Beat FX & Headphone Cue (PFL) controls (completely inert when off)
+    // Opt-in Beat FX, RMX-1000 Multi-FX & Headphone Cue (PFL) controls (completely inert when Mode == 0)
     std::atomic<bool> bManualMode{false};
     std::atomic<int32> BeatFxType{0}, BeatFxTarget{2}, BeatFxDivIdx{4}; // Target: 0=Deck1, 1=Deck2, 2=Master
     std::atomic<float> BeatFxDepth{0.5f};
     std::atomic<bool> bBeatFxOn{false};
+    // Pioneer RMX-1000 parameters (Scene FX, 3-Band Isolator FX, X-Pad FX, Release FX Lever)
+    std::atomic<int32> RmxSceneMode{0};
+    std::atomic<float> RmxSceneDepth{0.f}, RmxSceneSub{0.5f};
+    std::atomic<int32> RmxIsoMode{0};
+    std::atomic<float> RmxIsoLow{0.5f}, RmxIsoMid{0.5f}, RmxIsoHigh{0.5f};
+    std::atomic<bool> bRmxXPadOn{false};
+    std::atomic<int32> RmxXPadVoice{0};
+    std::atomic<float> RmxXPadPos{0.5f}, RmxXPadPitch{0.f};
+    std::atomic<bool> bRmxReleaseHeld{false};
+    std::atomic<int32> RmxReleaseMode{0};
     std::atomic<float> CueMix{0.f}, CueGain{0.85f};
     std::atomic<bool> bSplitCue{false};
     bool bIsCarrier = false;
@@ -295,6 +305,7 @@ private:
     FBoothDrumBus Bus; // the crunch and the long low note of the booth monitors
     FBoothLoud Final;
     BoothFxRack::FBoothBeatFx BeatFx;
+    BoothFxRack::FBoothRmx1000 RmxFx;
     TArray<float> CueScratch;
     FBoothSpot Side[2], Hang[4];
     float HallL = 0, HallR = 0, Body[2] = {}, Flat = 0;

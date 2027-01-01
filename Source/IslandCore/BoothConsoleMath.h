@@ -228,6 +228,7 @@ namespace BoothConsoleMath
         Quantize,
         InstantDouble,
         LoadTrack,
+        CdjScreen,
         JogScratch,
         JogNudge,
         // Per-channel mixer controls (Deck = 0 or 1)
@@ -255,6 +256,16 @@ namespace BoothConsoleMath
         BeatFxTarget,
         BeatFxDiv,
         BeatFxDepth,
+        RmxSceneMode,
+        RmxSceneDepth,
+        RmxSceneSub,
+        RmxIsoMode,
+        RmxIsoLow,
+        RmxIsoMid,
+        RmxIsoHigh,
+        RmxXPadVoice,
+        RmxXPadPitch,
+        RmxReleaseMode,
         RmxReleaseFx, // Hold-and-release RMX-1000 Release FX lever (Deck = -1)
         RmxXPad // Hold-and-drag RMX-1000 X-Pad (Deck = -1)
     };
@@ -295,6 +306,16 @@ namespace BoothConsoleMath
         case EControlZoneAction::BeatFxTarget:
         case EControlZoneAction::BeatFxDiv:
         case EControlZoneAction::BeatFxDepth:
+        case EControlZoneAction::RmxSceneMode:
+        case EControlZoneAction::RmxSceneDepth:
+        case EControlZoneAction::RmxSceneSub:
+        case EControlZoneAction::RmxIsoMode:
+        case EControlZoneAction::RmxIsoLow:
+        case EControlZoneAction::RmxIsoMid:
+        case EControlZoneAction::RmxIsoHigh:
+        case EControlZoneAction::RmxXPadVoice:
+        case EControlZoneAction::RmxXPadPitch:
+        case EControlZoneAction::RmxReleaseMode:
         case EControlZoneAction::RmxReleaseFx:
         case EControlZoneAction::RmxXPad:
             return true;
@@ -328,6 +349,7 @@ namespace BoothConsoleMath
         case EControlZoneAction::Quantize: return "Quantize";
         case EControlZoneAction::InstantDouble: return "InstantDouble";
         case EControlZoneAction::LoadTrack: return "LoadTrack";
+        case EControlZoneAction::CdjScreen: return "CdjScreen";
         case EControlZoneAction::JogScratch: return "JogScratch";
         case EControlZoneAction::JogNudge: return "JogNudge";
         case EControlZoneAction::Trim: return "Trim";
@@ -353,6 +375,16 @@ namespace BoothConsoleMath
         case EControlZoneAction::BeatFxTarget: return "BeatFxTarget";
         case EControlZoneAction::BeatFxDiv: return "BeatFxDiv";
         case EControlZoneAction::BeatFxDepth: return "BeatFxDepth";
+        case EControlZoneAction::RmxSceneMode: return "RmxSceneMode";
+        case EControlZoneAction::RmxSceneDepth: return "RmxSceneDepth";
+        case EControlZoneAction::RmxSceneSub: return "RmxSceneSub";
+        case EControlZoneAction::RmxIsoMode: return "RmxIsoMode";
+        case EControlZoneAction::RmxIsoLow: return "RmxIsoLow";
+        case EControlZoneAction::RmxIsoMid: return "RmxIsoMid";
+        case EControlZoneAction::RmxIsoHigh: return "RmxIsoHigh";
+        case EControlZoneAction::RmxXPadVoice: return "RmxXPadVoice";
+        case EControlZoneAction::RmxXPadPitch: return "RmxXPadPitch";
+        case EControlZoneAction::RmxReleaseMode: return "RmxReleaseMode";
         case EControlZoneAction::RmxReleaseFx: return "RmxReleaseFx";
         case EControlZoneAction::RmxXPad: return "RmxXPad";
         default: return "None";
@@ -419,6 +451,7 @@ namespace BoothConsoleMath
         case EControlZoneAction::Quantize: return "U";
         case EControlZoneAction::InstantDouble: return "D";
         case EControlZoneAction::LoadTrack: return "Click";
+        case EControlZoneAction::CdjScreen: return "Touchscreen Click";
         case EControlZoneAction::JogScratch: return "Drag Platter";
         case EControlZoneAction::JogNudge: return "Drag Rim / Wheel";
         case EControlZoneAction::KillLow: return "Z";
@@ -427,6 +460,13 @@ namespace BoothConsoleMath
         case EControlZoneAction::ColorKnob: return "- / = / 0";
         case EControlZoneAction::Pfl: return "H";
         case EControlZoneAction::BeatFxToggle: return "B";
+        case EControlZoneAction::RmxSceneMode: return "Click Mode";
+        case EControlZoneAction::RmxSceneDepth: return "Scene Knob";
+        case EControlZoneAction::RmxSceneSub: return "Sub Param";
+        case EControlZoneAction::RmxIsoMode: return "Cut/Add/Trans/Roll";
+        case EControlZoneAction::RmxXPadVoice: return "Kick/Snare/Clap/Hat";
+        case EControlZoneAction::RmxXPadPitch: return "Pitch Glide";
+        case EControlZoneAction::RmxReleaseMode: return "Brake/Echo/Backspin";
         case EControlZoneAction::RmxReleaseFx: return "Hold Lever";
         case EControlZoneAction::RmxXPad: return "Hold & Slide";
         default: return "Drag / DblClick=Reset";
@@ -563,6 +603,9 @@ namespace BoothConsoleMath
             const int32_t D = Surface.Unit == EHardwareUnit::LeftCdj ? 0 : 1;
             Surface.DefaultDeck = D;
 
+            // Interactive 1280x720 CDJ-3000 touchscreen (maps LocalU/LocalV 1:1 to GetCdjScreenRects())
+            Surface.Zones.push_back({EControlZoneKind::Button, EControlZoneAction::CdjScreen, D, 0, 18, 0.04, 0.02, 0.96, 0.23});
+
             // Top row utilities (below screen)
             Surface.Zones.push_back({EControlZoneKind::Button, EControlZoneAction::LoadTrack, D, 0, 10, 0.04, 0.24, 0.22, 0.31});
             Surface.Zones.push_back({EControlZoneKind::Button, EControlZoneAction::Quantize, D, 0, 10, 0.24, 0.24, 0.42, 0.31});
@@ -638,14 +681,23 @@ namespace BoothConsoleMath
         else if (Surface.Unit == EHardwareUnit::RmxFx)
         {
             Surface.DefaultDeck = -1;
-            // Pioneer RMX-1000 proportions: Scene FX top, X-Pad strip middle, Release FX lever bottom-right (ALL Deck = -1)
-            Surface.Zones.push_back({EControlZoneKind::Button, EControlZoneAction::BeatFxType, -1, 0, 10, 0.05, 0.10, 0.46, 0.34});
-            Surface.Zones.push_back({EControlZoneKind::Button, EControlZoneAction::BeatFxTarget, -1, 0, 10, 0.50, 0.10, 0.72, 0.34});
-            Surface.Zones.push_back({EControlZoneKind::Button, EControlZoneAction::BeatFxDiv, -1, 0, 10, 0.75, 0.10, 0.95, 0.34});
-            Surface.Zones.push_back({EControlZoneKind::HFader, EControlZoneAction::RmxXPad, -1, 0, 14, 0.08, 0.40, 0.92, 0.58});
-            Surface.Zones.push_back({EControlZoneKind::Knob, EControlZoneAction::BeatFxDepth, -1, 0, 12, 0.08, 0.64, 0.40, 0.92});
-            Surface.Zones.push_back({EControlZoneKind::Button, EControlZoneAction::BeatFxToggle, -1, 0, 12, 0.44, 0.64, 0.68, 0.92});
-            Surface.Zones.push_back({EControlZoneKind::Button, EControlZoneAction::RmxReleaseFx, -1, 0, 15, 0.72, 0.64, 0.94, 0.92});
+            // Pioneer RMX-1000 layout (ALL Deck = -1):
+            // Left: 3-Band Isolator FX (Mode + Low/Mid/High knobs)
+            Surface.Zones.push_back({EControlZoneKind::Button, EControlZoneAction::RmxIsoMode, -1, 0, 12, 0.04, 0.08, 0.30, 0.24});
+            Surface.Zones.push_back({EControlZoneKind::Knob, EControlZoneAction::RmxIsoLow, -1, 0, 12, 0.04, 0.28, 0.13, 0.56});
+            Surface.Zones.push_back({EControlZoneKind::Knob, EControlZoneAction::RmxIsoMid, -1, 0, 12, 0.14, 0.28, 0.22, 0.56});
+            Surface.Zones.push_back({EControlZoneKind::Knob, EControlZoneAction::RmxIsoHigh, -1, 0, 12, 0.23, 0.28, 0.31, 0.56});
+            // Center: Scene FX (Mode + Large Central Rotary Knob + Sub-Param)
+            Surface.Zones.push_back({EControlZoneKind::Button, EControlZoneAction::RmxSceneMode, -1, 0, 12, 0.34, 0.08, 0.66, 0.24});
+            Surface.Zones.push_back({EControlZoneKind::Knob, EControlZoneAction::RmxSceneDepth, -1, 0, 14, 0.38, 0.28, 0.62, 0.60});
+            Surface.Zones.push_back({EControlZoneKind::Knob, EControlZoneAction::RmxSceneSub, -1, 0, 12, 0.64, 0.30, 0.74, 0.56});
+            // Right: Release FX Mode selector + Hold/Flick Release FX Lever
+            Surface.Zones.push_back({EControlZoneKind::Button, EControlZoneAction::RmxReleaseMode, -1, 0, 12, 0.70, 0.08, 0.96, 0.24});
+            Surface.Zones.push_back({EControlZoneKind::Button, EControlZoneAction::RmxReleaseFx, -1, 0, 15, 0.76, 0.28, 0.96, 0.60});
+            // Bottom: X-Pad Voice + Pitch Glide Knob + Beat-Synced Touch/Drag X-Pad Bar
+            Surface.Zones.push_back({EControlZoneKind::Button, EControlZoneAction::RmxXPadVoice, -1, 0, 12, 0.04, 0.64, 0.22, 0.92});
+            Surface.Zones.push_back({EControlZoneKind::Knob, EControlZoneAction::RmxXPadPitch, -1, 0, 12, 0.24, 0.64, 0.36, 0.92});
+            Surface.Zones.push_back({EControlZoneKind::HFader, EControlZoneAction::RmxXPad, -1, 0, 15, 0.38, 0.66, 0.96, 0.92});
         }
     }
 
@@ -1409,4 +1461,105 @@ namespace BoothConsoleMath
             bDragging = false;
         }
     };
+
+    // ---- Single Source of Truth for 1280x720 CDJ Interactive Touchscreen (shared by Draw() and 3D hit-tester)
+    enum class ECdjScreenTab : int32_t
+    {
+        Perform = 0,
+        Prefs = 1,
+        Browse = 2,
+        Count = 3
+    };
+
+    enum class ECdjScreenButton : int32_t
+    {
+        None = 0,
+        TabPerform,
+        TabPrefs,
+        TabBrowse,
+        // PERFORM tab quick-status toggles
+        PerfKeyLock,
+        PerfSlip,
+        PerfQuantize,
+        PerfPfl,
+        PerfColorFx,
+        PerfBeatFx,
+        // PREFS / UTILITY tab controls
+        PrefCueRouting,
+        PrefSplitCue,
+        PrefCueMixDown,
+        PrefCueMixUp,
+        PrefKeyLock,
+        PrefFilterMode,
+        PrefQuantize,
+        PrefFilterRes,
+        PrefTempoRange,
+        PrefCrossCurve,
+        PrefOpenBrowse,
+        // BROWSE tab button
+        BrowseOpenLibrary
+    };
+
+    struct FCdjScreenRect
+    {
+        ECdjScreenTab Tab = ECdjScreenTab::Perform;
+        bool bAlwaysVisible = false;
+        ECdjScreenButton Id = ECdjScreenButton::None;
+        const char* Label = "";
+        double X0 = 0.0;
+        double Y0 = 0.0;
+        double X1 = 0.0;
+        double Y1 = 0.0;
+
+        bool VisibleOn(ECdjScreenTab ActiveTab) const { return bAlwaysVisible || Tab == ActiveTab; }
+        bool Contains(double U, double V) const { return U >= X0 && U <= X1 && V >= Y0 && V <= Y1; }
+    };
+
+    inline const std::vector<FCdjScreenRect>& GetCdjScreenRects()
+    {
+        static const std::vector<FCdjScreenRect> Rects = {
+            // Persistent Top Tab Bar (right half of top 74px bar at 1280x720)
+            {ECdjScreenTab::Perform, true, ECdjScreenButton::TabPerform, "PERFORM", 0.594, 0.011, 0.720, 0.092},
+            {ECdjScreenTab::Prefs, true, ECdjScreenButton::TabPrefs, "PREFS", 0.730, 0.011, 0.856, 0.092},
+            {ECdjScreenTab::Browse, true, ECdjScreenButton::TabBrowse, "BROWSE", 0.866, 0.011, 0.990, 0.092},
+
+            // PERFORM tab touch strip (y = 432..484 px, clean gutter between waveform and player/BPM row)
+            {ECdjScreenTab::Perform, false, ECdjScreenButton::PerfKeyLock, "KEY LOCK", 0.016, 0.600, 0.168, 0.672},
+            {ECdjScreenTab::Perform, false, ECdjScreenButton::PerfSlip, "SLIP", 0.182, 0.600, 0.334, 0.672},
+            {ECdjScreenTab::Perform, false, ECdjScreenButton::PerfQuantize, "QUANTIZE", 0.348, 0.600, 0.500, 0.672},
+            {ECdjScreenTab::Perform, false, ECdjScreenButton::PerfPfl, "CUE PFL", 0.514, 0.600, 0.666, 0.672},
+            {ECdjScreenTab::Perform, false, ECdjScreenButton::PerfColorFx, "COLOR FX", 0.680, 0.600, 0.832, 0.672},
+            {ECdjScreenTab::Perform, false, ECdjScreenButton::PerfBeatFx, "BEAT FX", 0.846, 0.600, 0.984, 0.672},
+
+            // PREFS / UTILITY tab 2-col x 5-row grid (y = 112..612 px)
+            {ECdjScreenTab::Prefs, false, ECdjScreenButton::PrefCueRouting, "AUDIO MODE", 0.040, 0.155, 0.480, 0.270},
+            {ECdjScreenTab::Prefs, false, ECdjScreenButton::PrefSplitCue, "SPLIT CUE", 0.520, 0.155, 0.960, 0.270},
+            {ECdjScreenTab::Prefs, false, ECdjScreenButton::PrefCueMixDown, "CUE MIX -", 0.040, 0.300, 0.250, 0.415},
+            {ECdjScreenTab::Prefs, false, ECdjScreenButton::PrefCueMixUp, "CUE MIX +", 0.270, 0.300, 0.480, 0.415},
+            {ECdjScreenTab::Prefs, false, ECdjScreenButton::PrefKeyLock, "KEY LOCK", 0.520, 0.300, 0.960, 0.415},
+            {ECdjScreenTab::Prefs, false, ECdjScreenButton::PrefFilterMode, "COLOR FX", 0.040, 0.445, 0.480, 0.560},
+            {ECdjScreenTab::Prefs, false, ECdjScreenButton::PrefQuantize, "QUANTIZE", 0.520, 0.445, 0.960, 0.560},
+            {ECdjScreenTab::Prefs, false, ECdjScreenButton::PrefFilterRes, "RESONANCE", 0.040, 0.590, 0.480, 0.705},
+            {ECdjScreenTab::Prefs, false, ECdjScreenButton::PrefTempoRange, "TEMPO RNG", 0.520, 0.590, 0.960, 0.705},
+            {ECdjScreenTab::Prefs, false, ECdjScreenButton::PrefCrossCurve, "XFDR CURVE", 0.040, 0.735, 0.480, 0.850},
+            {ECdjScreenTab::Prefs, false, ECdjScreenButton::PrefOpenBrowse, "LOAD TRACK", 0.520, 0.735, 0.960, 0.850},
+
+            // BROWSE tab button
+            {ECdjScreenTab::Browse, false, ECdjScreenButton::BrowseOpenLibrary, "OPEN MUSIC LIBRARY", 0.220, 0.380, 0.780, 0.580},
+        };
+        return Rects;
+    }
+
+    inline bool HitTestCdjScreen(ECdjScreenTab ActiveTab, double ScreenU, double ScreenV, FCdjScreenRect& OutRect)
+    {
+        for (const FCdjScreenRect& R : GetCdjScreenRects())
+        {
+            if (R.VisibleOn(ActiveTab) && R.Contains(ScreenU, ScreenV))
+            {
+                OutRect = R;
+                return true;
+            }
+        }
+        return false;
+    }
 }

@@ -3,6 +3,7 @@
 #include "Algo/BinarySearch.h"
 #include "Misc/FileHelper.h"
 #include "Misc/PackageName.h"
+#include "BoothCueAudio.h"
 #include "BoothDeck.h"
 #include "BoothFxRack.h"
 #include "BoothMenu.h"
@@ -443,7 +444,7 @@ void ABoothScreens::BeginPlay()
         if (HasRecord(I) || Faces[I].Mats.IsEmpty())
             continue;
         Draw(Faces[I], I + 1, false);
-        DrawJog(Faces[I], false);
+        DrawJog(Faces[I], I - (Master - 1), false);
     }
     if (!Waiting.Num())
     {
@@ -473,7 +474,7 @@ void ABoothScreens::BeginPlay()
                     F.Song = S;
                     F.At = S->Beats.Num() ? S->Beats[0] : 0;
                     Weak->Draw(F, I + 1, false);
-                    Weak->DrawJog(F, false);
+                    Weak->DrawJog(F, I - (Weak->Master - 1), false);
                 }
             });
         });
@@ -551,18 +552,155 @@ void ABoothScreens::Draw(FPlayerFace& F, int32 Number, bool bPlaying)
     FTris T;
     const FBoothSong* S = F.Song.Get();
     const double Now = F.At;
-    T.T.Reserve(S ? int32(W * 6) + 256 : 64);
+    const int32 RawDeckIdx = Number - Master;
+    const bool bLiveDeck = (RawDeckIdx == 0 || RawDeckIdx == 1);
+    const int32 DeckIdx = FMath::Clamp(RawDeckIdx, 0, 1);
+    const ABoothDeck* LiveDeck = ABoothDeck::Get(this);
+    const BoothConsoleMath::ECdjScreenTab ActiveTab =
+        bLiveDeck ? DeckScreenTab[DeckIdx] : BoothConsoleMath::ECdjScreenTab::Perform;
+
+    T.T.Reserve(S ? int32(W * 6) + 384 : 192);
     FString Section, ToGo;
     FLinearColor MeterTint = White;
-    // top bar
+    // Top bar + Single-Source-of-Truth tab bar from BoothConsoleMath::GetCdjScreenRects()
     T.Box(0, 0, W, 74 * U, FLinearColor(0.020f, 0.021f, 0.024f));
     T.Box(0, 0, 78 * U, 74 * U, FLinearColor(0.02f, 0.09f, 0.28f));
     T.Box(92 * U, 7 * U, 60 * U, 60 * U, FLinearColor(0.16f, 0.02f, 0.03f));
     T.Tri(FVector2D(92 * U, 67 * U), FVector2D(152 * U, 7 * U), FVector2D(152 * U, 67 * U),
           FLinearColor(0.5f, 0.09f, 0.02f));
-    for (int32 I = 0; I < 3; ++I)
-        T.Box(W - (520 - I * 110) * U, 6 * U, 102 * U, 62 * U, FLinearColor(0.045f, 0.046f, 0.05f));
-    const float Mid = 268 * U, Tall = 118 * U, Play = W / 2;
+    for (const BoothConsoleMath::FCdjScreenRect& Rect : BoothConsoleMath::GetCdjScreenRects())
+    {
+        if (!Rect.bAlwaysVisible)
+            continue;
+        const bool bSel = (Rect.Tab == ActiveTab);
+        const float RX = float(Rect.X0 * W), RY = float(Rect.Y0 * H);
+        const float RW = float((Rect.X1 - Rect.X0) * W), RH = float((Rect.Y1 - Rect.Y0) * H);
+        T.Box(RX, RY, RW, RH, bSel ? FLinearColor(0.05f, 0.26f, 0.62f) : FLinearColor(0.045f, 0.046f, 0.055f));
+        T.Frame(RX, RY, RW, RH, 2 * U, bSel ? FLinearColor(0.24f, 0.72f, 1.f) : FLinearColor(0.14f, 0.16f, 0.22f));
+    }
+
+    if (ActiveTab == BoothConsoleMath::ECdjScreenTab::Prefs)
+    {
+        const auto& Cfg = FBoothSettings::Get().Data;
+        const FBoothVoice* V = (LiveDeck && LiveDeck->Audio) ? &LiveDeck->Audio->Deck[DeckIdx] : nullptr;
+        auto IsLitPref = [&](BoothConsoleMath::ECdjScreenButton Id) -> bool {
+            switch (Id)
+            {
+            case BoothConsoleMath::ECdjScreenButton::PrefCueRouting: return Cfg.AudioOutputMode > 0;
+            case BoothConsoleMath::ECdjScreenButton::PrefSplitCue:
+                return LiveDeck && LiveDeck->Audio && LiveDeck->Audio->bSplitCue.load();
+            case BoothConsoleMath::ECdjScreenButton::PrefKeyLock: return V && V->bKeyLock.load();
+            case BoothConsoleMath::ECdjScreenButton::PrefQuantize: return LiveDeck && LiveDeck->bQuantize[DeckIdx];
+            case BoothConsoleMath::ECdjScreenButton::PrefFilterMode: return V && V->ColorFxMode.load() > 0;
+            case BoothConsoleMath::ECdjScreenButton::PrefCrossCurve: return LiveDeck && LiveDeck->CrossfaderCurve > 0;
+            default: return false;
+            }
+        };
+        for (const BoothConsoleMath::FCdjScreenRect& Rect : BoothConsoleMath::GetCdjScreenRects())
+        {
+            if (Rect.bAlwaysVisible || Rect.Tab != BoothConsoleMath::ECdjScreenTab::Prefs)
+                continue;
+            const bool bLit = IsLitPref(Rect.Id);
+            const float RX = float(Rect.X0 * W), RY = float(Rect.Y0 * H);
+            const float RW = float((Rect.X1 - Rect.X0) * W), RH = float((Rect.Y1 - Rect.Y0) * H);
+            T.Box(RX, RY, RW, RH, bLit ? FLinearColor(0.04f, 0.22f, 0.42f) : FLinearColor(0.032f, 0.036f, 0.048f));
+            T.Frame(RX, RY, RW, RH, 2 * U, bLit ? FLinearColor(0.20f, 0.85f, 0.55f) : FLinearColor(0.16f, 0.20f, 0.30f));
+        }
+        T.Flush(&C);
+        Text(&C, 39 * U, 20 * U, TEXT("USB1"), 24 * U, White, 1);
+        Text(&C, 168 * U, 20 * U, FString::Printf(TEXT("DECK %d  UTILITY / PREFS"), DeckIdx + 1), 30 * U, White);
+        for (const BoothConsoleMath::FCdjScreenRect& Rect : BoothConsoleMath::GetCdjScreenRects())
+        {
+            if (!Rect.VisibleOn(ActiveTab))
+                continue;
+            const float CX = float(0.5 * (Rect.X0 + Rect.X1) * W);
+            const float CY = float(0.5 * (Rect.Y0 + Rect.Y1) * H);
+            if (Rect.bAlwaysVisible)
+            {
+                Text(&C, CX, CY - 12 * U, UTF8_TO_TCHAR(Rect.Label), 22 * U, White, 1);
+                continue;
+            }
+            FString Sub;
+            if (LiveDeck && LiveDeck->Audio)
+            {
+                const FBoothVoice& Voice = LiveDeck->Audio->Deck[DeckIdx];
+                switch (Rect.Id)
+                {
+                case BoothConsoleMath::ECdjScreenButton::PrefCueRouting:
+                    Sub = Cfg.AudioOutputMode == 2 ? TEXT("4-CH SPLIT")
+                          : Cfg.AudioOutputMode == 1 ? TEXT("DUAL OUT")
+                                                     : TEXT("GAME DEFAULT");
+                    break;
+                case BoothConsoleMath::ECdjScreenButton::PrefSplitCue:
+                    Sub = LiveDeck->Audio->bSplitCue.load() ? TEXT("ON (L=CUE / R=MST)") : TEXT("OFF");
+                    break;
+                case BoothConsoleMath::ECdjScreenButton::PrefCueMixDown:
+                case BoothConsoleMath::ECdjScreenButton::PrefCueMixUp:
+                    Sub = FString::Printf(TEXT("%d%% MST"), FMath::RoundToInt(LiveDeck->Audio->CueMix.load() * 100.f));
+                    break;
+                case BoothConsoleMath::ECdjScreenButton::PrefKeyLock:
+                    Sub = Voice.bKeyLock.load() ? TEXT("ON (MASTER TEMPO)") : TEXT("OFF");
+                    break;
+                case BoothConsoleMath::ECdjScreenButton::PrefFilterMode:
+                    Sub = UTF8_TO_TCHAR(BoothFxRack::ColorFxName(Voice.ColorFxMode.load()));
+                    break;
+                case BoothConsoleMath::ECdjScreenButton::PrefQuantize:
+                    Sub = LiveDeck->bQuantize[DeckIdx] ? TEXT("ON") : TEXT("OFF");
+                    break;
+                case BoothConsoleMath::ECdjScreenButton::PrefFilterRes:
+                    Sub = FString::Printf(TEXT("%d%%"), FMath::RoundToInt(Voice.ColorRes.load() * 100.f));
+                    break;
+                case BoothConsoleMath::ECdjScreenButton::PrefTempoRange:
+                    Sub = UTF8_TO_TCHAR(FBoothSettingsData::TempoRangeLabel(LiveDeck->TempoRangeIndex));
+                    break;
+                case BoothConsoleMath::ECdjScreenButton::PrefCrossCurve:
+                    Sub = UTF8_TO_TCHAR(BoothDsp::CrossfaderCurveLabel(LiveDeck->CrossfaderCurve));
+                    break;
+                case BoothConsoleMath::ECdjScreenButton::PrefOpenBrowse:
+                    Sub = TEXT("OPEN CRATE");
+                    break;
+                default:
+                    break;
+                }
+            }
+            Text(&C, CX, CY - 24 * U, UTF8_TO_TCHAR(Rect.Label), 20 * U, Amber, 1);
+            if (!Sub.IsEmpty())
+                Text(&C, CX, CY + 4 * U, Sub, 24 * U, White, 1);
+        }
+        C.Flush_GameThread(true);
+        F.Screen->UpdateResourceImmediate(false);
+        return;
+    }
+
+    if (ActiveTab == BoothConsoleMath::ECdjScreenTab::Browse)
+    {
+        for (const BoothConsoleMath::FCdjScreenRect& Rect : BoothConsoleMath::GetCdjScreenRects())
+        {
+            if (Rect.bAlwaysVisible || Rect.Tab != BoothConsoleMath::ECdjScreenTab::Browse)
+                continue;
+            const float RX = float(Rect.X0 * W), RY = float(Rect.Y0 * H);
+            const float RW = float((Rect.X1 - Rect.X0) * W), RH = float((Rect.Y1 - Rect.Y0) * H);
+            T.Box(RX, RY, RW, RH, FLinearColor(0.05f, 0.24f, 0.56f));
+            T.Frame(RX, RY, RW, RH, 3 * U, FLinearColor(0.30f, 0.78f, 1.f));
+        }
+        T.Flush(&C);
+        Text(&C, 39 * U, 20 * U, TEXT("USB1"), 24 * U, White, 1);
+        Text(&C, 168 * U, 20 * U, FString::Printf(TEXT("DECK %d  TRACK BROWSER"), DeckIdx + 1), 30 * U, White);
+        for (const BoothConsoleMath::FCdjScreenRect& Rect : BoothConsoleMath::GetCdjScreenRects())
+        {
+            if (!Rect.VisibleOn(ActiveTab))
+                continue;
+            const float CX = float(0.5 * (Rect.X0 + Rect.X1) * W);
+            const float CY = float(0.5 * (Rect.Y0 + Rect.Y1) * H);
+            Text(&C, CX, CY - (Rect.bAlwaysVisible ? 12 * U : 16 * U), UTF8_TO_TCHAR(Rect.Label),
+                 Rect.bAlwaysVisible ? 22 * U : 34 * U, White, 1);
+        }
+        C.Flush_GameThread(true);
+        F.Screen->UpdateResourceImmediate(false);
+        return;
+    }
+
+    const float Mid = 250 * U, Tall = 104 * U, Play = W / 2;
     if (S)
     {
         // Four beat lamps belong to this physical player. A compact readout
@@ -646,8 +784,6 @@ void ABoothScreens::Draw(FPlayerFace& F, int32 Number, bool bPlaying)
                       FVector2D(X, Mid + Tall + 14 * U), Amber);
         }
         // Live DJ telemetry: active loop region, hot cue markers (A-H), and slip ghost playhead
-        const int32 DeckIdx = FMath::Clamp(Number - Master, 0, 1);
-        const ABoothDeck* LiveDeck = ABoothDeck::Get(this);
         if (LiveDeck && LiveDeck->Audio)
         {
             const FBoothVoice& Voice = LiveDeck->Audio->Deck[DeckIdx];
@@ -740,20 +876,72 @@ void ABoothScreens::Draw(FPlayerFace& F, int32 Number, bool bPlaying)
     T.Frame(W - 208 * U, 496 * U, 190 * U, 82 * U, 2 * U, bPlaying ? Amber : White);
     T.Box(262 * U, 520 * U, 98 * U, 30 * U, FLinearColor(0.02f, 0.18f, 0.8f));
     T.Box(W - 356 * U, 494 * U, 76 * U, 24 * U, White);
+    // PERFORM tab interactive touch strip from shared BoothConsoleMath::GetCdjScreenRects()
+    for (const BoothConsoleMath::FCdjScreenRect& Rect : BoothConsoleMath::GetCdjScreenRects())
+    {
+        if (Rect.bAlwaysVisible || Rect.Tab != BoothConsoleMath::ECdjScreenTab::Perform)
+            continue;
+        bool bLit = false;
+        if (LiveDeck && LiveDeck->Audio)
+        {
+            const FBoothVoice& V = LiveDeck->Audio->Deck[DeckIdx];
+            switch (Rect.Id)
+            {
+            case BoothConsoleMath::ECdjScreenButton::PerfKeyLock: bLit = V.bKeyLock.load(); break;
+            case BoothConsoleMath::ECdjScreenButton::PerfSlip: bLit = V.bSlipMode.load(); break;
+            case BoothConsoleMath::ECdjScreenButton::PerfQuantize: bLit = LiveDeck->bQuantize[DeckIdx]; break;
+            case BoothConsoleMath::ECdjScreenButton::PerfPfl: bLit = V.bCuePfl.load(); break;
+            case BoothConsoleMath::ECdjScreenButton::PerfColorFx: bLit = V.ColorFxMode.load() > 0; break;
+            case BoothConsoleMath::ECdjScreenButton::PerfBeatFx:
+                bLit = LiveDeck->Audio->bBeatFxOn.load() || LiveDeck->Audio->RmxSceneDepth.load() > 0.01f ||
+                       LiveDeck->Audio->bRmxReleaseHeld.load() || LiveDeck->Audio->bRmxXPadOn.load();
+                break;
+            default: break;
+            }
+        }
+        const float RX = float(Rect.X0 * W), RY = float(Rect.Y0 * H);
+        const float RW = float((Rect.X1 - Rect.X0) * W), RH = float((Rect.Y1 - Rect.Y0) * H);
+        T.Box(RX, RY, RW, RH, bLit ? FLinearColor(0.05f, 0.28f, 0.50f) : FLinearColor(0.028f, 0.032f, 0.042f));
+        T.Frame(RX, RY, RW, RH, 2 * U, bLit ? FLinearColor(0.28f, 0.90f, 0.62f) : FLinearColor(0.14f, 0.17f, 0.24f));
+    }
     T.Flush(&C);
     Text(&C, 39 * U, 20 * U, TEXT("USB1"), 24 * U, White, 1);
-    const TCHAR* Btn[3][2] = {
-        {TEXT("BEAT"), TEXT("LOOP")}, {TEXT("KEY"), TEXT("SHIFT")}, {TEXT("BEAT"), TEXT("JUMP")}};
-    for (int32 I = 0; I < 3; ++I)
-        for (int32 J = 0; J < 2; ++J)
-            Text(&C, W - (469 - I * 110) * U, (12 + J * 24) * U, Btn[I][J], 22 * U, White, 1);
+    for (const BoothConsoleMath::FCdjScreenRect& Rect : BoothConsoleMath::GetCdjScreenRects())
+    {
+        if (!Rect.VisibleOn(ActiveTab))
+            continue;
+        const float CX = float(0.5 * (Rect.X0 + Rect.X1) * W);
+        const float CY = float(0.5 * (Rect.Y0 + Rect.Y1) * H);
+        if (Rect.bAlwaysVisible)
+        {
+            Text(&C, CX, CY - 12 * U, UTF8_TO_TCHAR(Rect.Label), 22 * U, White, 1);
+        }
+        else
+        {
+            FString Label = UTF8_TO_TCHAR(Rect.Label);
+            if (LiveDeck && LiveDeck->Audio)
+            {
+                const FBoothVoice& V = LiveDeck->Audio->Deck[DeckIdx];
+                if (Rect.Id == BoothConsoleMath::ECdjScreenButton::PerfColorFx && V.ColorFxMode.load() > 0)
+                    Label = UTF8_TO_TCHAR(BoothFxRack::ColorFxName(V.ColorFxMode.load()));
+                else if (Rect.Id == BoothConsoleMath::ECdjScreenButton::PerfBeatFx)
+                {
+                    if (LiveDeck->Audio->RmxSceneDepth.load() > 0.01f)
+                        Label = FString::Printf(TEXT("RMX:%s"),
+                                                UTF8_TO_TCHAR(BoothFxRack::RmxSceneModeName(LiveDeck->Audio->RmxSceneMode.load())));
+                    else if (LiveDeck->Audio->bBeatFxOn.load())
+                        Label = FString::Printf(TEXT("FX:%s"),
+                                                UTF8_TO_TCHAR(BoothFxRack::BeatFxName(LiveDeck->Audio->BeatFxType.load())));
+                }
+            }
+            Text(&C, CX, CY - 10 * U, Label, 18 * U, White, 1);
+        }
+    }
     Text(&C, 59 * U, 500 * U, TEXT("PLAYER"), 17 * U, White, 1);
     Text(&C, 59 * U, 518 * U, FString::FromInt(Number), 56 * U, White, 1);
     Text(&C, 170 * U, 498 * U, TEXT("TRACK"), 17 * U, White, 1);
     Text(&C, 311 * U, 524 * U, TEXT("GATE CUE"), 18 * U, White, 1);
     Text(&C, W - 113 * U, 500 * U, TEXT("BPM"), 17 * U, White, 1);
-    const int32 DeckIdx = FMath::Clamp(Number - Master, 0, 1);
-    const ABoothDeck* LiveDeck = ABoothDeck::Get(this);
     const FString RangeStr =
         LiveDeck ? FString(UTF8_TO_TCHAR(FBoothSettingsData::TempoRangeLabel(LiveDeck->TempoRangeIndex)))
                  : FString(TEXT("±6"));
@@ -773,13 +961,9 @@ void ABoothScreens::Draw(FPlayerFace& F, int32 Number, bool bPlaying)
             Badges += TEXT("SLIP  ");
         if (Voice.bCuePfl.load())
             Badges += TEXT("PFL  ");
-        const int32 CMode = Voice.ColorFxMode.load();
-        if (CMode > 0)
-            Badges += FString::Printf(TEXT("%s  "), UTF8_TO_TCHAR(BoothFxRack::ColorFxName(CMode)));
-        if (LiveDeck->Audio->bBeatFxOn.load() &&
-            (LiveDeck->Audio->BeatFxTarget.load() == 2 || LiveDeck->Audio->BeatFxTarget.load() == DeckIdx))
-            Badges += FString::Printf(TEXT("FX:%s"),
-                                      UTF8_TO_TCHAR(BoothFxRack::BeatFxName(LiveDeck->Audio->BeatFxType.load())));
+        if (LiveDeck->Audio->RmxSceneDepth.load() > 0.01f)
+            Badges += FString::Printf(TEXT("RMX:%s "),
+                                      UTF8_TO_TCHAR(BoothFxRack::RmxSceneModeName(LiveDeck->Audio->RmxSceneMode.load())));
         if (!Badges.IsEmpty())
             Text(&C, 262 * U, 496 * U, Badges.TrimEnd(), 18 * U, Amber);
     }
@@ -848,7 +1032,7 @@ void ABoothScreens::Draw(FPlayerFace& F, int32 Number, bool bPlaying)
     F.Screen->UpdateResourceImmediate(false);
 }
 
-void ABoothScreens::DrawJog(FPlayerFace& F, bool bPlaying)
+void ABoothScreens::DrawJog(FPlayerFace& F, int32 DeckIdx, bool bPlaying)
 {
     FTextureRenderTargetResource* R = F.Jog ? F.Jog->GameThread_GetRenderTargetResource() : nullptr;
     if (!R)
@@ -857,14 +1041,64 @@ void ABoothScreens::DrawJog(FPlayerFace& F, bool bPlaying)
     C.Clear(FLinearColor(0.004f, 0.004f, 0.005f));
     FTris T;
     const FVector2D M(128, 128);
-    T.Arc(M, 0, 62, 0, 360, FLinearColor(0.10f, 0.012f, 0.02f));
-    T.Arc(M, 0, 62, 200, 330, FLinearColor(0.42f, 0.07f, 0.02f));
-    T.Arc(M, 66, 72, 0, 360, bPlaying ? Red : Dim);
-    T.Arc(M, 76, 98, F.Angle + 9, F.Angle + 351, White);
-    T.Arc(M, 76, 98, F.Angle - 4, F.Angle + 4, Red);
+
+    const ABoothDeck* LiveDeck = ABoothDeck::Get(this);
+    const FBoothVoice* Voice =
+        (LiveDeck && LiveDeck->Audio && (DeckIdx == 0 || DeckIdx == 1)) ? &LiveDeck->Audio->Deck[DeckIdx] : nullptr;
+    const bool bPfl = Voice && Voice->bCuePfl.load();
+    const bool bLoop = Voice && Voice->bLoopActive.load() && F.Song && F.Song->SampleRate > 0;
+    const bool bRoll = Voice && Voice->bLoopRoll.load();
+    const double SlipAt = Voice ? Voice->SlipHeard.load() : -1.0;
+
+    // Outer PFL / Playing status ring (strictly inside 256x256 bounds: max radius 118 px)
+    T.Arc(M, 108, 118, 0, 360,
+          bPfl       ? FLinearColor(0.95f, 0.56f, 0.05f)
+          : bPlaying ? FLinearColor(0.14f, 0.52f, 0.95f)
+                     : FLinearColor(0.08f, 0.09f, 0.12f));
+
+    // Inner artwork disc & playback ring
+    T.Arc(M, 0, 56, 0, 360, FLinearColor(0.08f, 0.015f, 0.025f));
+    T.Arc(M, 0, 56, 200, 330, FLinearColor(0.32f, 0.06f, 0.02f));
+    T.Arc(M, 60, 66, 0, 360, bPlaying ? Red : Dim);
+
+    // Main rotation track
+    T.Arc(M, 72, 98, F.Angle + 8, F.Angle + 352, White);
+
+    // Active Loop arc (green for Auto-Loop, magenta for Slip Roll)
+    if (bLoop)
+    {
+        const double InSec = Voice->LoopInFrame.load() / double(F.Song->SampleRate);
+        const double OutSec = Voice->LoopOutFrame.load() / double(F.Song->SampleRate);
+        const float A0 = float(FMath::Fmod(InSec * 200.0, 360.0));
+        const float Span = FMath::Clamp(float((OutSec - InSec) * 200.0), 12.f, 350.f);
+        T.Arc(M, 99, 107, A0, A0 + Span,
+              bRoll ? FLinearColor(0.85f, 0.22f, 0.95f) : FLinearColor(0.15f, 0.88f, 0.36f));
+    }
+
+    // Cue point marker (amber wedge on platter track)
+    if (F.Cue >= 0.0)
+    {
+        const float CueAng = float(FMath::Fmod(F.Cue * 200.0, 360.0));
+        T.Arc(M, 68, 102, CueAng - 4.5f, CueAng + 4.5f, Amber);
+    }
+
+    // Slip ghost needle (coral/pink radial marker when Slip Mode or Loop Roll is active)
+    if (SlipAt >= 0.0)
+    {
+        const float SlipAng = float(FMath::Fmod(SlipAt * 200.0, 360.0));
+        T.Arc(M, 56, 105, SlipAng - 2.5f, SlipAng + 2.5f, FLinearColor(1.f, 0.28f, 0.48f));
+    }
+
+    // Real playhead needle (crisp red radial indicator from inner hub to outer rim)
+    T.Arc(M, 54, 106, F.Angle - 3.5f, F.Angle + 3.5f, Red);
     T.Flush(&C);
-    if (F.Song && !F.Song->bIncluded)
-        Text(&C, 128, 116, F.Song->Title.Left(14), 20, White, 1);
+
+    if (F.Song)
+    {
+        if (!F.Song->bIncluded)
+            Text(&C, 128, 102, F.Song->Title.Left(10), 16, White, 1);
+        Text(&C, 128, 124, FString::Printf(TEXT("%.1f"), F.Song->Bpm * F.Tempo), 20, bPfl ? Amber : White, 1);
+    }
     C.Flush_GameThread(true);
     F.Jog->UpdateResourceImmediate(false);
 }
@@ -1002,8 +1236,21 @@ void ABoothScreens::Tick(float Dt)
         if (!B->On[D])
             continue;
         const double Now = B->FilmClock >= 0 && B->Audio->Lead == D ? B->FilmClock : B->Heard(D);
-        bWas[D] = F.Song != B->On[D] || F.At != Now || F.Tempo != V.Tempo || F.Cue != B->CuePoint(D) ||
-                  F.bTransport != V.bRun;
+        uint32 Hash = uint32(DeckScreenTab[D]);
+        Hash = Hash * 31u + uint32(V.bKeyLock.load()) + (uint32(V.bSlipMode.load()) << 1) +
+               (uint32(B->bQuantize[D]) << 2) + (uint32(V.bCuePfl.load()) << 3) +
+               (uint32(V.bLoopActive.load()) << 4) + (uint32(V.bLoopRoll.load()) << 5) +
+               (uint32(B->Audio->bBeatFxOn.load()) << 6) + (uint32(B->Audio->bSplitCue.load()) << 7);
+        Hash = Hash * 31u + uint32(V.ColorFxMode.load()) + uint32(FMath::RoundToInt(V.ColorRes.load() * 100.f)) * 7u;
+        Hash = Hash * 31u + uint32(B->TempoRangeIndex) + uint32(B->CrossfaderCurve) * 5u +
+               uint32(FBoothSettings::Get().Data.AudioOutputMode) * 11u;
+        Hash = Hash * 31u + uint32(FMath::RoundToInt(B->Audio->CueMix.load() * 100.f)) +
+               uint32(B->Audio->RmxSceneMode.load()) * 13u +
+               uint32(B->Audio->RmxSceneDepth.load() > 0.01f ? 1 : 0) * 17u;
+        const bool bTelemetryChanged = (Hash != LastTelemetryHash[D]);
+        LastTelemetryHash[D] = Hash;
+        bWas[D] = bTelemetryChanged || F.Song != B->On[D] || F.At != Now || F.Tempo != V.Tempo ||
+                  F.Cue != B->CuePoint(D) || F.bTransport != V.bRun;
         bGo[D] = F.bTransport = V.bRun;
         F.bBuiltIn = B->bOpening && B->Song == B->On[D];
         F.Song = B->On[D];
@@ -1037,7 +1284,27 @@ void ABoothScreens::Tick(float Dt)
     bStale[Turn] = false;
     FPlayerFace& F = Faces[Master - 1 + Turn];
     Draw(F, Master + Turn, bGo[Turn]);
-    DrawJog(F, bGo[Turn]);
+    DrawJog(F, Turn, bGo[Turn]);
+}
+
+BoothConsoleMath::ECdjScreenTab ABoothScreens::GetDeckScreenTab(int32 DeckIdx) const
+{
+    return DeckScreenTab[DeckIdx & 1];
+}
+
+void ABoothScreens::SetDeckScreenTab(int32 DeckIdx, BoothConsoleMath::ECdjScreenTab Tab)
+{
+    const int32 D = DeckIdx & 1;
+    if (DeckScreenTab[D] != Tab)
+    {
+        DeckScreenTab[D] = Tab;
+        bStale[D] = true;
+    }
+}
+
+void ABoothScreens::MarkScreenDirty(int32 DeckIdx)
+{
+    bStale[DeckIdx & 1] = true;
 }
 
 static BoothConsoleMath::FVec3 ToMathVec(const FVector& V)

@@ -88,6 +88,9 @@ public:
     static FString ConsoleLayoutFilePath();
     const BoothConsoleMath::FUnitSurface* GetUnitSurface(BoothConsoleMath::EHardwareUnit Unit) const;
     FBox GetFocusBounds(BoothConsoleMath::EConsoleFocus Focus) const;
+    BoothConsoleMath::ECdjScreenTab GetDeckScreenTab(int32 DeckIdx) const;
+    void SetDeckScreenTab(int32 DeckIdx, BoothConsoleMath::ECdjScreenTab Tab);
+    void MarkScreenDirty(int32 DeckIdx);
     void Zoom(int32 Steps); // + closer, - further out. Both decks together, so the beats stay comparable
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Booth")
     float Seconds = 7; // how much music fits across the screen
@@ -120,7 +123,10 @@ private:
     float Wait = 0;
     int32 Turn = 0;
     bool bStale[2] = {}, bAgain = false;
+    BoothConsoleMath::ECdjScreenTab DeckScreenTab[2] = {BoothConsoleMath::ECdjScreenTab::Perform,
+                                                        BoothConsoleMath::ECdjScreenTab::Perform};
+    uint32 LastTelemetryHash[2] = {};
     void Draw(FPlayerFace& F, int32 Number, bool bPlaying);
-    void DrawJog(FPlayerFace& F, bool bPlaying);
+    void DrawJog(FPlayerFace& F, int32 DeckIdx, bool bPlaying);
     void Text(FCanvas* C, float X, float Y, const FString& S, float Px, FLinearColor Col, int32 Align = 0);
 };

@@ -55,6 +55,7 @@ bool UBoothAudio::Init(int32& SampleRate)
     Rolls.Init(Rate);
     SnareSpace.Init(Rate, Acoustics);
     BeatFx.Init(Rate);
+    RmxFx.Prepare(Rate);
     for (FBoothVoice& V : Deck)
         V.PrepareDsp(Rate);
     CueScratch.SetNumZeroed(16384);
@@ -183,7 +184,8 @@ int32 UBoothAudio::OnGenerateAudio(float* Out, int32 Num)
     const FBoothSong* Grid = ClockVoice.Song.Get();
     const bool bMusic = Grid && Grid->SampleRate > 0 && ClockVoice.bRun.load();
     FBoothRollClock Clock;
-    if (Pad.Key() || bTapSnare || Rolls.Active())
+    const bool bWantRmxXPad = bManualMode.load(std::memory_order_relaxed) && bRmxXPadOn.load(std::memory_order_relaxed);
+    if (Pad.Key() || bTapSnare || Rolls.Active() || bWantRmxXPad)
     {
         Rolls.Set(bMusic ? Pad.Key() : 0, Pad.Pitch(), Pad.bKick, FBoothRoom::Open.load() > .5f, Acoustics.bLoft);
         if (!bMusic || !Pad.bArmed || Pad.bKick)
@@ -299,6 +301,27 @@ int32 UBoothAudio::OnGenerateAudio(float* Out, int32 Num)
     const float FxBps =
         (Grid && Grid->Bpm > 20.f ? Grid->Bpm : 124.f) / 60.f * FMath::Max(0.25f, ClockVoice.Tempo.load());
     const float FxDivBeats = BoothFxRack::BeatDivisions[FxDivIdx];
+    BoothFxRack::FRmxParams RmxNow;
+    if (bManualNow)
+    {
+        RmxNow.SceneMode = RmxSceneMode.load(std::memory_order_relaxed);
+        RmxNow.SceneDepth = RmxSceneDepth.load(std::memory_order_relaxed);
+        RmxNow.SceneSub = RmxSceneSub.load(std::memory_order_relaxed);
+        RmxNow.IsoMode = RmxIsoMode.load(std::memory_order_relaxed);
+        RmxNow.IsoLow = RmxIsoLow.load(std::memory_order_relaxed);
+        RmxNow.IsoMid = RmxIsoMid.load(std::memory_order_relaxed);
+        RmxNow.IsoHigh = RmxIsoHigh.load(std::memory_order_relaxed);
+        RmxNow.bXPadOn = bRmxXPadOn.load(std::memory_order_relaxed);
+        RmxNow.XPadVoice = RmxXPadVoice.load(std::memory_order_relaxed);
+        RmxNow.XPadPos = RmxXPadPos.load(std::memory_order_relaxed);
+        RmxNow.XPadPitch = RmxXPadPitch.load(std::memory_order_relaxed);
+        RmxNow.bReleaseHeld = bRmxReleaseHeld.load(std::memory_order_relaxed);
+        RmxNow.ReleaseMode = RmxReleaseMode.load(std::memory_order_relaxed);
+    }
+    const bool bRmxActive = bManualNow && (RmxNow.IsAnyActive() || RmxFx.IsTailActive());
+    const bool bRecordRmxHistory = bManualNow && !bRmxActive;
+    double FallbackRmxBeat = bMusic ? Clock.At(ClockVoice.Frame) : 0.0;
+    const double FallbackBeatStep = double(FxBps) / double(FMath::Max(8000, Rate));
     for (int32 I = 0; I + 1 < Num; I += 2)
     {
         Mon += (MonGoal - Mon) * 0.0002f;
@@ -327,6 +350,27 @@ int32 UBoothAudio::OnGenerateAudio(float* Out, int32 Num)
             else if (bRecordFxHistory)
                 BeatFx.RecordHistory(A, B);
         }
+        if (bRmxActive)
+        {
+            const double BeatVal = bMusic ? Clock.At(FrameAt) : FallbackRmxBeat;
+            RmxFx.Process(RmxNow, FxBps, BeatVal, A, B);
+            if (RmxFx.ConsumeReleaseReset())
+            {
+                RmxSceneDepth.store(0.f, std::memory_order_relaxed);
+                RmxIsoLow.store(0.5f, std::memory_order_relaxed);
+                RmxIsoMid.store(0.5f, std::memory_order_relaxed);
+                RmxIsoHigh.store(0.5f, std::memory_order_relaxed);
+                bRmxXPadOn.store(false, std::memory_order_relaxed);
+                RmxNow.SceneDepth = 0.f;
+                RmxNow.IsoLow = RmxNow.IsoMid = RmxNow.IsoHigh = 0.5f;
+                RmxNow.bXPadOn = false;
+            }
+        }
+        else if (bRecordRmxHistory)
+        {
+            RmxFx.RecordHistory(A, B);
+        }
+        FallbackRmxBeat += FallbackBeatStep;
         if (bCueOut && I + 1 < CueCap)
         {
             float OutCueL, OutCueR;
@@ -1413,6 +1457,11 @@ void ABoothDeck::ResetManualState()
         Audio->bManualMode = false;
         Audio->bBeatFxOn = false;
         Audio->BeatFx.Reset();
+        Audio->RmxSceneDepth = 0.f;
+        Audio->RmxIsoLow = Audio->RmxIsoMid = Audio->RmxIsoHigh = 0.5f;
+        Audio->bRmxXPadOn = false;
+        Audio->bRmxReleaseHeld = false;
+        Audio->RmxFx.Reset();
         for (int32 D = 0; D < UBoothAudio::Decks; ++D)
         {
             FBoothVoice& V = Audio->Deck[D];

@@ -911,8 +911,12 @@ static void TestConsoleSpatialRaycastAndRigs()
         VerifySharedControl(Mixer, EControlZoneAction::Crossfader);
         VerifySharedControl(Mixer, EControlZoneAction::CrossCurve);
         VerifySharedControl(Mixer, EControlZoneAction::BeatFxToggle);
-        VerifySharedControl(Rmx, EControlZoneAction::BeatFxToggle);
-        VerifySharedControl(Rmx, EControlZoneAction::BeatFxDepth);
+        VerifySharedControl(Rmx, EControlZoneAction::RmxSceneMode);
+        VerifySharedControl(Rmx, EControlZoneAction::RmxSceneDepth);
+        VerifySharedControl(Rmx, EControlZoneAction::RmxIsoMode);
+        VerifySharedControl(Rmx, EControlZoneAction::RmxIsoLow);
+        VerifySharedControl(Rmx, EControlZoneAction::RmxXPad);
+        VerifySharedControl(Rmx, EControlZoneAction::RmxReleaseFx);
 
         // Positive check: hitting a Deck 0 control updates ActiveDeck to 0
         ApplyDeckSelection(ActiveDeck, 0);
@@ -1082,6 +1086,181 @@ static void TestConsoleLayoutJsonAndHoldStateMachine()
     }
 }
 
+static void TestRmx1000StabilityAndTouchscreenRects()
+{
+    constexpr float Rate = 48000.f;
+    constexpr float Bps = 2.1333f; // 128 BPM
+
+    BoothFxRack::FBoothRmx1000 Rmx;
+    Rmx.Prepare(Rate);
+
+    // Enable strict zero-allocation guard for ALL RMX-1000 RecordHistory() and Process() calls!
+    GAllocCalls.store(0, std::memory_order_relaxed);
+    GCountAllocs.store(true, std::memory_order_release);
+
+    auto RunStimuli = [&](const BoothFxRack::FRmxParams& Params, int32_t Samples, double& OutPeak, double& OutEnergy) {
+        OutPeak = 0.0;
+        OutEnergy = 0.0;
+        double Beat = 0.0;
+        const double BeatStep = static_cast<double>(Bps) / static_cast<double>(Rate);
+        for (int32_t I = 0; I < Samples; ++I)
+        {
+            // Three distinct stress regimes: Dirac impulse, silence, then hot full-scale +/-1.0 sine
+            float L = 0.f, R = 0.f;
+            if (I == 0)
+            {
+                L = 1.0f;
+                R = -1.0f;
+            }
+            else if (I >= Samples / 3)
+            {
+                L = std::sin(2.f * BoothFxRack::Pi * 440.f * static_cast<float>(I) / Rate);
+                R = std::cos(2.f * BoothFxRack::Pi * 660.f * static_cast<float>(I) / Rate);
+            }
+            Rmx.Process(Params, Bps, Beat, L, R);
+            Expect(std::isfinite(L) && std::isfinite(R), "RMX-1000 output must never be NaN or Inf");
+            const double Mag = std::max(std::abs(static_cast<double>(L)), std::abs(static_cast<double>(R)));
+            Expect(Mag <= 2.05, "RMX-1000 gain must stay strictly bounded");
+            OutPeak = std::max(OutPeak, Mag);
+            OutEnergy += static_cast<double>(L) * L + static_cast<double>(R) * R;
+            Beat += BeatStep;
+        }
+    };
+
+    // 1. All 8 Scene FX modes (BPF Echo, Noise, Spiral Up, Reverb Up, Crush Echo, Spiral Down, Reverb Down, HPF/LPF Echo)
+    for (int32_t Mode = 0; Mode < static_cast<int32_t>(BoothFxRack::ERmxSceneMode::Count); ++Mode)
+    {
+        Rmx.Reset();
+        BoothFxRack::FRmxParams P;
+        P.SceneMode = Mode;
+        P.SceneDepth = 0.85f;
+        P.SceneSub = (Mode & 1) ? 0.75f : 0.25f;
+        double Peak = 0.0, Energy = 0.0;
+        RunStimuli(P, 18000, Peak, Energy);
+        Expect(Peak > 0.05 && Energy > 10.0, "every RMX Scene FX mode must emit bounded audible signal");
+    }
+
+    // 2. All 4 Isolator FX modes (Cut, Add, Trans, Roll) with extreme 3-band knob settings
+    for (int32_t Mode = 0; Mode < static_cast<int32_t>(BoothFxRack::ERmxIsoMode::Count); ++Mode)
+    {
+        Rmx.Reset();
+        BoothFxRack::FRmxParams P;
+        P.IsoMode = Mode;
+        P.IsoLow = 0.05f;
+        P.IsoMid = 0.95f;
+        P.IsoHigh = 0.85f;
+        double Peak = 0.0, Energy = 0.0;
+        RunStimuli(P, 18000, Peak, Energy);
+        Expect(Peak > 0.05 && Energy > 10.0, "every RMX Isolator mode must stay stable and bounded");
+    }
+
+    // 3. X-Pad FX: all 4 beat-synced drum voices (Kick, Snare, Clap, HiHat) + real-time pitch glide (-12..+12 st)
+    for (int32_t Voice = 0; Voice < static_cast<int32_t>(BoothFxRack::ERmxXPadVoice::Count); ++Voice)
+    {
+        Rmx.Reset();
+        BoothFxRack::FRmxParams P;
+        P.bXPadOn = true;
+        P.XPadVoice = Voice;
+        P.XPadPos = 0.75f; // 1/8 beat roll
+        double Beat = 0.0;
+        const double BeatStep = static_cast<double>(Bps) / static_cast<double>(Rate);
+        double DrumEnergy = 0.0;
+        for (int32_t I = 0; I < 24000; ++I)
+        {
+            // Sweep pitch glide continuously from -12 to +12 semitones on pure silence input
+            P.XPadPitch = -12.f + 24.f * (static_cast<float>(I) / 24000.f);
+            float L = 0.f, R = 0.f;
+            Rmx.Process(P, Bps, Beat, L, R);
+            Expect(std::isfinite(L) && std::isfinite(R) && std::abs(L) <= 2.05f && std::abs(R) <= 2.05f,
+                   "RMX X-Pad pitch glide must stay finite and bounded");
+            DrumEnergy += static_cast<double>(L) * L + static_cast<double>(R) * R;
+            Beat += BeatStep;
+        }
+        Expect(DrumEnergy > 5.0, "every RMX X-Pad drum voice must synthesize audible beat-synced rolls");
+    }
+
+    // 4. Bypassed history warm-up + all 3 Release FX modes (Vinyl Brake, Echo, Backspin) + clean reset on lever release
+    for (int32_t RMode = 0; RMode < static_cast<int32_t>(BoothFxRack::ERmxReleaseMode::Count); ++RMode)
+    {
+        Rmx.Reset();
+        // Warm live history strictly via RecordHistory() while bypassed (Mode == 1 idle)
+        for (int32_t I = 0; I < 16000; ++I)
+        {
+            const float S = 0.7f * std::sin(2.f * BoothFxRack::Pi * 300.f * static_cast<float>(I) / Rate);
+            Rmx.RecordHistory(S, S);
+        }
+        // Engage Scene FX + Release FX lever simultaneously
+        BoothFxRack::FRmxParams P;
+        P.SceneMode = static_cast<int32_t>(BoothFxRack::ERmxSceneMode::ReverbUp);
+        P.SceneDepth = 0.8f;
+        P.ReleaseMode = RMode;
+        P.bReleaseHeld = true;
+        double RelEnergy = 0.0;
+        for (int32_t I = 0; I < 16000; ++I)
+        {
+            float L = 0.6f * std::sin(2.f * BoothFxRack::Pi * 300.f * static_cast<float>(I) / Rate);
+            float R = L;
+            Rmx.Process(P, Bps, static_cast<double>(I) * Bps / Rate, L, R);
+            Expect(std::isfinite(L) && std::isfinite(R) && std::abs(L) <= 2.05f && std::abs(R) <= 2.05f,
+                   "RMX Release FX output must stay finite and bounded");
+            RelEnergy += static_cast<double>(L) * L + static_cast<double>(R) * R;
+        }
+        if (RMode != static_cast<int32_t>(BoothFxRack::ERmxReleaseMode::Echo))
+            Expect(RelEnergy > 5.0, "VinylBrake / Backspin Release FX must emit live recorded history audio");
+
+        // Release the lever -> must trigger clean reset flag and clear scene/tail state!
+        P.bReleaseHeld = false;
+        P.SceneDepth = 0.f;
+        float DryL = 0.42f, DryR = -0.37f;
+        Rmx.Process(P, Bps, 1.0, DryL, DryR);
+        Expect(Rmx.ConsumeReleaseReset(), "releasing Release FX lever must signal clean RMX reset");
+        Expect(!Rmx.IsTailActive(), "Release FX lever release must clear all active RMX tails cleanly");
+        Expect(std::abs(DryL - 0.42f) < 1e-5f && std::abs(DryR + 0.37f) < 1e-5f,
+               "Release FX lever release must drop immediately back to clean dry signal");
+    }
+
+    GCountAllocs.store(false, std::memory_order_release);
+    Expect(GAllocCalls.load(std::memory_order_relaxed) == 0,
+           "RMX-1000 RecordHistory() and Process() must perform ZERO heap allocations");
+
+    // 5. Single-Source-of-Truth 1280x720 CDJ touchscreen rect bounds & non-overlap verification
+    using namespace BoothConsoleMath;
+    const auto& Rects = GetCdjScreenRects();
+    Expect(Rects.size() >= 18, "CDJ touchscreen layout must define Perform, Prefs, Browse, and Top Tab rects");
+    for (int32_t T = 0; T < static_cast<int32_t>(ECdjScreenTab::Count); ++T)
+    {
+        const auto Tab = static_cast<ECdjScreenTab>(T);
+        std::vector<const FCdjScreenRect*> Vis;
+        for (const FCdjScreenRect& R : Rects)
+            if (R.VisibleOn(Tab))
+                Vis.push_back(&R);
+        Expect(!Vis.empty(), "every CDJ screen tab must have visible interactive rects");
+
+        for (size_t I = 0; I < Vis.size(); ++I)
+        {
+            const FCdjScreenRect& A = *Vis[I];
+            // Strictly inside [0, 1] x [0, 1] and readable pixel size at 1280x720
+            Expect(A.X0 >= 0.0 && A.Y0 >= 0.0 && A.X1 <= 1.0 && A.Y1 <= 1.0,
+                   "touchscreen rect must lie strictly inside [0, 1] x [0, 1]");
+            Expect((A.X1 - A.X0) * 1280.0 >= 40.0 && (A.Y1 - A.Y0) * 720.0 >= 32.0,
+                   "touchscreen rect must be comfortably tappable at 1280x720");
+
+            // Center point must hit-test back to itself!
+            FCdjScreenRect Hit;
+            Expect(HitTestCdjScreen(Tab, 0.5 * (A.X0 + A.X1), 0.5 * (A.Y0 + A.Y1), Hit) && Hit.Id == A.Id,
+                   "touchscreen rect center must hit-test back to itself");
+
+            // Strictly zero pairwise overlap among all rects visible on the same tab
+            for (size_t J = I + 1; J < Vis.size(); ++J)
+            {
+                const FCdjScreenRect& B = *Vis[J];
+                const bool bOverlap = (A.X0 < B.X1) && (A.X1 > B.X0) && (A.Y0 < B.Y1) && (A.Y1 > B.Y0);
+                Expect(!bOverlap, "visible 1280x720 CDJ touchscreen rects must NEVER overlap");
+            }
+        }
+    }
+}
+
 int main()
 {
     TestSettings();
@@ -1095,5 +1274,6 @@ int main()
     TestProducerGateAndDualRouting();
     TestConsoleSpatialRaycastAndRigs();
     TestConsoleLayoutJsonAndHoldStateMachine();
+    TestRmx1000StabilityAndTouchscreenRects();
     return 0;
 }
