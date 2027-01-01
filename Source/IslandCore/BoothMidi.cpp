@@ -116,6 +116,11 @@ void UBoothMidi::ReadMapsFromDir(const FString& Dir, bool bUserDir)
                     M.Lamp[K.Deck][1] = K.Main;
             }
         }
+        if (bUserDir && F == TEXT("user_custom.json"))
+        {
+            UE_LOG(LogBooth, Display, TEXT("User MIDI bindings loaded: %d controls"), UserKnobs.Num());
+            continue;
+        }
         Maps.Add(M);
         UE_LOG(LogBooth, Display, TEXT("Controller file: %s, %d controls"), *M.Name, M.Knobs.Num());
     }
@@ -125,6 +130,8 @@ void UBoothMidi::StartLearn(FName Action, int32 Deck)
 {
     LearnAction = Action;
     LearnDeck = FMath::Clamp(Deck, 0, 1);
+    if (!In)
+        Look();
     LastLearnNote = FString::Printf(TEXT("Move a MIDI control for %s (Deck %d)..."), *Action.ToString(), LearnDeck + 1);
 }
 
@@ -205,17 +212,24 @@ FString UBoothMidi::Look()
         Out = nullptr;
     }
     int32 At = -1, Which = -1;
+    FString GenericName;
     for (const FMIDIDeviceInfo& D : I)
     {
         Seen += D.DeviceName + TEXT("; ");
         for (int32 M = 0; M < Maps.Num() && At < 0; ++M)
             for (const FString& N : Maps[M].Match)
-                if (D.DeviceName.Contains(N))
+                if (!N.IsEmpty() && D.DeviceName.Contains(N))
                 {
                     At = D.DeviceID;
                     Which = M;
                     break;
                 }
+    }
+    if (At < 0 && I.Num() > 0 && (!UserKnobs.IsEmpty() || !LearnAction.IsNone()))
+    {
+        At = I[0].DeviceID;
+        Which = -1;
+        GenericName = I[0].DeviceName;
     }
     if (At < 0)
     {
@@ -237,7 +251,7 @@ FString UBoothMidi::Look()
         if (In)
         {
             Using = Which;
-            Found = Maps[Which].Name;
+            Found = Which >= 0 ? Maps[Which].Name : GenericName;
             LastHeard = LastScan;
             High.Reset();
             FMemory::Memset(Lit, -1);
@@ -245,16 +259,23 @@ FString UBoothMidi::Look()
                 this, [this](UMIDIDeviceInputController*, int32, int32 Type, int32 Channel, int32 A, int32 B) {
                     Feed((Type << 4) | ((Channel - 1) & 15), A, B);
                 });
-            for (const FMIDIDeviceInfo& D : O)
-                for (const FString& N : Maps[Which].Match)
-                    if (!Out && D.DeviceName.Contains(N))
-                        Out = UMIDIDeviceManager::CreateMIDIDeviceOutputController(D.DeviceID);
-            if (Out)
-                for (const TArray<int32>& B : Maps[Which].Hello)
-                    Out->SendMIDIControlChange(
-                        B[0] & 15, B[1],
-                        B[2]); // the engine counts channels from 0 when sending and from 1 when receiving
-            Help = Maps[Which].Help;
+            if (Which >= 0)
+            {
+                for (const FMIDIDeviceInfo& D : O)
+                    for (const FString& N : Maps[Which].Match)
+                        if (!Out && !N.IsEmpty() && D.DeviceName.Contains(N))
+                            Out = UMIDIDeviceManager::CreateMIDIDeviceOutputController(D.DeviceID);
+                if (Out)
+                    for (const TArray<int32>& B : Maps[Which].Hello)
+                        Out->SendMIDIControlChange(
+                            B[0] & 15, B[1],
+                            B[2]); // the engine counts channels from 0 when sending and from 1 when receiving
+                Help = Maps[Which].Help;
+            }
+            else
+            {
+                Help = TEXT("Custom MIDI bindings active (configure in Settings -> Controls & MIDI).");
+            }
             UE_LOG(LogBooth, Display, TEXT("Controller connected: %s (lights %s)"), *Found,
                    Out ? TEXT("yes") : TEXT("no"));
             if (!bFirst)
@@ -276,7 +297,7 @@ void UBoothMidi::Tick(float Dt)
 {
     const ABoothDeck* B = ABoothDeck::Get(this);
     const ABoothIntro* I = ABoothIntro::Get(this);
-    if (!B || !Maps.Num() || B->FilmClock >= 0)
+    if (!B || (Maps.IsEmpty() && UserKnobs.IsEmpty() && LearnAction.IsNone()) || B->FilmClock >= 0)
         return;
     const double T = FPlatformTime::Seconds();
     const bool bStart = I && I->bShowing && !I->bFlying;
@@ -333,9 +354,9 @@ void UBoothMidi::Feed(int32 Status, int32 A, int32 B)
         Act(*UK, B / 127.f, B);
         return;
     }
-    if (!Maps.Num())
+    if (!Maps.IsValidIndex(Using))
         return;
-    const TMap<int32, FMidiKnob>& Knobs = Maps[FMath::Max(0, Using)].Knobs;
+    const TMap<int32, FMidiKnob>& Knobs = Maps[Using].Knobs;
     const FMidiKnob* K = Knobs.Find(Code);
     if (!K)
         return;

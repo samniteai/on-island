@@ -956,11 +956,9 @@ void FBoothMenu::Enter(int32 D)
     const FCrateSong& S = FBoothCrate::Get().Songs[Rows()[Row]];
     if (B->Mode == 1)
     {
-        if (D < 0 && ConsoleUI.PendingLoadDeck >= 0)
-        {
+        const bool bUsedPending = D < 0 && ConsoleUI.PendingLoadDeck >= 0;
+        if (bUsedPending)
             D = ConsoleUI.PendingLoadDeck;
-            ConsoleUI.PendingLoadDeck = -1;
-        }
         if (D < 0)
             D = B->Audio->Deck[1 - B->Audio->Lead].bRun ? -1 : 1 - B->Audio->Lead;
         if (D < 0 || (B->Audio->Deck[D].Reaches() > .1f && B->Audio->Lead == D))
@@ -969,6 +967,8 @@ void FBoothMenu::Enter(int32 D)
                                   : FString::Printf(TEXT("Deck %d is playing. Stop it first."), D + 1));
             return;
         }
+        if (bUsedPending)
+            ConsoleUI.PendingLoadDeck = -1;
         B->Load(Id, D);
         ABoothHud::Tell(FString::Printf(TEXT("Deck %d: %s"), D + 1, *S.Title.Left(44)));
         Open(false);
@@ -1224,7 +1224,11 @@ bool FBoothMenu::HandleKeyDownEvent(FSlateApplication&, const FKeyEvent& E)
     // Text entry, the venue picker and controller mode keep their own mappings.
     if (!bOpen && Going < 0 && !E.IsAltDown())
     {
-        if (K == EKeys::V && !bQueue && !E.IsCommandDown() && !E.IsControlDown())
+        const ABoothDeck* PreDeck = ABoothDeck::Get(Hud.Get());
+        const ABoothPlayer* PrePlayer =
+            Hud.IsValid() ? Cast<ABoothPlayer>(UGameplayStatics::GetPlayerPawn(Hud.Get(), 0)) : nullptr;
+        const bool bBentManual = PreDeck && PreDeck->Mode == 1 && PrePlayer && PrePlayer->IsBentIn();
+        if (K == EKeys::V && !bQueue && !bBentManual && !E.IsCommandDown() && !E.IsControlDown())
         {
             if (!E.IsRepeat())
                 ABoothHud::Tell(BoothLens::ToggleWide() ? TEXT("Inverse lens") : TEXT("Classic lens"));
@@ -1255,10 +1259,10 @@ bool FBoothMenu::HandleKeyDownEvent(FSlateApplication&, const FKeyEvent& E)
         const bool bManual = Deck && Deck->Mode == 1;
         const bool bBent = Player && Player->IsBentIn();
 
-        // Manual Mix: F bends into / stands up from the DJ console; ESC stands up first if bent in
-        if (bManual && K == EKeys::F && !E.IsRepeat())
+        // Manual Mix: F bends into / stands up from the DJ console; ESC unwinds Cheatsheet -> Bend-In
+        if (bManual && K == EKeys::F)
         {
-            if (Player)
+            if (!E.IsRepeat() && Player)
             {
                 if (Player->IsBentIn())
                 {
@@ -1269,175 +1273,218 @@ bool FBoothMenu::HandleKeyDownEvent(FSlateApplication&, const FKeyEvent& E)
             }
             return true;
         }
-        if (bBent && K == EKeys::Escape && !E.IsRepeat())
+        if (bBent && K == EKeys::Escape)
         {
-            if (Player)
+            if (!E.IsRepeat())
             {
-                ConsoleUI.ReleaseAllHolds(Hud.Get());
-                Since = 0.f;
-                Player->SetBentIn(false);
+                if (ConsoleUI.bShowHelp)
+                {
+                    ConsoleUI.bShowHelp = false;
+                    return true;
+                }
+                if (Player)
+                {
+                    ConsoleUI.ReleaseAllHolds(Hud.Get());
+                    Since = 0.f;
+                    Player->SetBentIn(false);
+                }
             }
             return true;
         }
 
-        // Manual Mix ergonomic keyboard shortcuts (non-colliding with WASD when standing)
+        // Manual Mix ergonomic keyboard shortcuts (non-colliding with WASD when standing; consume repeats cleanly)
         if (bManual && Deck && Deck->Audio && !bQueue)
         {
             const int32 D = Deck->ActiveDeck & 1;
             const bool bShift = E.IsShiftDown();
-            if (!E.IsRepeat())
+            const bool bRep = E.IsRepeat();
+            if (bBent && (K == EKeys::Slash || (K == EKeys::H && bShift)))
             {
-                if (bBent && (K == EKeys::Slash || (K == EKeys::H && bShift)))
-                {
+                if (!bRep)
                     ConsoleUI.ToggleHelp();
-                    return true;
-                }
-                if (bBent && K == EKeys::D)
-                {
+                return true;
+            }
+            if (bBent && K == EKeys::D)
+            {
+                if (!bRep)
                     Deck->InstantDouble(D);
-                    return true;
-                }
-                if (bBent && K == EKeys::Q)
+                return true;
+            }
+            if (bBent && K == EKeys::Q)
+            {
+                if (!bRep)
                 {
                     Deck->ActiveDeck = 1 - D;
                     ABoothHud::Tell(FString::Printf(TEXT("Active Deck: Deck %d"), Deck->ActiveDeck + 1), 2.f);
-                    return true;
                 }
-                if (K == EKeys::P || (bBent && K == EKeys::SpaceBar))
+                return true;
+            }
+            if (K == EKeys::P || (bBent && K == EKeys::SpaceBar))
+            {
+                if (!bRep)
                 {
                     Deck->Touched();
                     Deck->Play(D);
-                    return true;
                 }
-                if (K == EKeys::C)
+                return true;
+            }
+            if (K == EKeys::C)
+            {
+                if (!bRep)
                 {
                     Deck->Touched();
                     Deck->Cue(D, true);
                     bCueKeyHeld = true;
                     CueKeyDeck = D;
-                    return true;
                 }
-                if (K == EKeys::R)
+                return true;
+            }
+            if (K == EKeys::R)
+            {
+                if (!bRep)
                 {
                     RollKeyBeats = FMath::Clamp(Deck->LoopBeats[D], 0.125f, 4.f);
                     Deck->LoopRoll(D, RollKeyBeats, true);
                     bRollKeyHeld = true;
                     RollKeyDeck = D;
-                    return true;
                 }
-                if (K == EKeys::Comma || K == EKeys::Period)
+                return true;
+            }
+            if (K == EKeys::Comma || K == EKeys::Period)
+            {
+                if (!bRep)
                 {
                     Deck->SetPitchBendHold(D, K == EKeys::Comma ? -1 : 1);
                     bBendKeyHeld = true;
                     BendKeyDeck = D;
-                    return true;
                 }
-                if (K == EKeys::Y)
+                return true;
+            }
+            if (K == EKeys::Y)
+            {
+                if (!bRep)
                 {
                     Deck->Touched();
                     Deck->Sync(D);
-                    return true;
                 }
-                if (K == EKeys::L)
-                {
+                return true;
+            }
+            if (K == EKeys::L)
+            {
+                if (!bRep)
                     Deck->LoopToggle(D);
-                    return true;
-                }
-                if (K == EKeys::LeftBracket)
-                {
+                return true;
+            }
+            if (K == EKeys::LeftBracket)
+            {
+                if (!bRep)
                     Deck->LoopHalve(D);
-                    return true;
-                }
-                if (K == EKeys::RightBracket)
-                {
+                return true;
+            }
+            if (K == EKeys::RightBracket)
+            {
+                if (!bRep)
                     Deck->LoopDouble(D);
-                    return true;
-                }
-                if (K == EKeys::I)
-                {
+                return true;
+            }
+            if (K == EKeys::I)
+            {
+                if (!bRep)
                     Deck->LoopIn(D);
-                    return true;
-                }
-                if (K == EKeys::J)
-                {
+                return true;
+            }
+            if (K == EKeys::J)
+            {
+                if (!bRep)
                     Deck->LoopOut(D);
-                    return true;
-                }
-                if (K == EKeys::H)
-                {
+                return true;
+            }
+            if (K == EKeys::H)
+            {
+                if (!bRep)
                     Deck->SetCuePfl(D, !Deck->Audio->Deck[D].bCuePfl.load());
-                    return true;
-                }
-                if (K == EKeys::M)
-                {
+                return true;
+            }
+            if (K == EKeys::M)
+            {
+                if (!bRep)
                     Deck->SetKeyLock(D, !Deck->Audio->Deck[D].bKeyLock.load());
-                    return true;
-                }
-                if (K == EKeys::G)
-                {
+                return true;
+            }
+            if (K == EKeys::G)
+            {
+                if (!bRep)
                     Deck->SetSlip(D, !Deck->Audio->Deck[D].bSlipMode.load());
-                    return true;
-                }
-                if (K == EKeys::U)
-                {
+                return true;
+            }
+            if (K == EKeys::U)
+            {
+                if (!bRep)
                     Deck->SetQuantize(D, !Deck->bQuantize[D]);
-                    return true;
-                }
-                if (K == EKeys::B)
-                {
+                return true;
+            }
+            if (K == EKeys::B)
+            {
+                if (!bRep)
                     Deck->ToggleBeatFx();
-                    return true;
-                }
-                if (K == EKeys::Zero)
-                {
+                return true;
+            }
+            if (K == EKeys::Zero)
+            {
+                if (!bRep)
                     Deck->Turn(D, "filter", 0.5f);
-                    return true;
-                }
-                if (bBent && K == EKeys::Left)
-                {
+                return true;
+            }
+            if (bBent && K == EKeys::Left)
+            {
+                if (!bRep)
                     Deck->Beatjump(D, -Deck->BeatjumpBeats[D]);
-                    return true;
-                }
-                if (bBent && K == EKeys::Right)
-                {
+                return true;
+            }
+            if (bBent && K == EKeys::Right)
+            {
+                if (!bRep)
                     Deck->Beatjump(D, Deck->BeatjumpBeats[D]);
-                    return true;
-                }
-                if (bBent && K == EKeys::Z)
-                {
+                return true;
+            }
+            if (bBent && K == EKeys::Z)
+            {
+                if (!bRep)
                     Deck->SetEqKill(D, 0, !Deck->Audio->Deck[D].bKillLow.load());
-                    return true;
-                }
-                if (bBent && K == EKeys::X)
-                {
+                return true;
+            }
+            if (bBent && K == EKeys::X)
+            {
+                if (!bRep)
                     Deck->SetEqKill(D, 1, !Deck->Audio->Deck[D].bKillMid.load());
-                    return true;
-                }
-                if (bBent && K == EKeys::V)
-                {
+                return true;
+            }
+            if (bBent && K == EKeys::V)
+            {
+                if (!bRep)
                     Deck->SetEqKill(D, 2, !Deck->Audio->Deck[D].bKillHigh.load());
-                    return true;
-                }
-                // Hot Cues 1-8 via F1-F8 (always in Manual Mix) or 1-8 (when bent in)
-                static const FKey FKeys[8] = {EKeys::F1, EKeys::F2, EKeys::F3, EKeys::F4,
-                                              EKeys::F5, EKeys::F6, EKeys::F7, EKeys::F8};
-                static const FKey NKeys[8] = {EKeys::One,  EKeys::Two, EKeys::Three, EKeys::Four,
-                                              EKeys::Five, EKeys::Six, EKeys::Seven, EKeys::Eight};
-                for (int32 Slot = 0; Slot < 8; ++Slot)
+                return true;
+            }
+            // Hot Cues 1-8 via F1-F8 (always in Manual Mix) or 1-8 (when bent in)
+            static const FKey FKeys[8] = {EKeys::F1, EKeys::F2, EKeys::F3, EKeys::F4,
+                                          EKeys::F5, EKeys::F6, EKeys::F7, EKeys::F8};
+            static const FKey NKeys[8] = {EKeys::One,  EKeys::Two, EKeys::Three, EKeys::Four,
+                                          EKeys::Five, EKeys::Six, EKeys::Seven, EKeys::Eight};
+            for (int32 Slot = 0; Slot < 8; ++Slot)
+            {
+                if (K == FKeys[Slot] || (bBent && K == NKeys[Slot]))
                 {
-                    if (K == FKeys[Slot] || (bBent && K == NKeys[Slot]))
+                    if (!bRep)
                     {
                         if (bShift)
                             Deck->ClearHotCue(D, Slot);
                         else
                             Deck->TriggerHotCue(D, Slot);
-                        return true;
                     }
+                    return true;
                 }
             }
-            // Repeat-friendly Color FX sweep (Comma/Period handled as true hold-and-release Pitch Bend above)
-            if (K == EKeys::Comma || K == EKeys::Period)
-                return true;
+            // Repeat-friendly Color FX sweep
             if (K == EKeys::Hyphen)
             {
                 const float Cur = Deck->Audio->Deck[D].Color.load() * 0.5f + 0.5f;

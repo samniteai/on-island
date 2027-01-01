@@ -3,11 +3,13 @@
 #include "BoothDeck.h"
 #include "BoothFx.h"
 #include "BoothMidi.h"
+#include "BoothPlayer.h"
 #include "BoothScreens.h"
 #include "BoothShots.h"
 #include "IslandCore.h"
 #include "Engine/Canvas.h"
 #include "HAL/FileManager.h"
+#include "Kismet/GameplayStatics.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
 
@@ -67,7 +69,10 @@ void FBoothSettings::Load()
         const std::string Utf8(TCHAR_TO_UTF8(*Text));
         Data.FromJson(Utf8);
     }
-    Data.bReducedFlashing = !ABoothShow::Flashing();
+    else
+    {
+        Data.bReducedFlashing = !ABoothShow::Flashing();
+    }
     Data.Clamp();
 }
 
@@ -82,12 +87,22 @@ void FBoothSettings::Save() const
 void FBoothSettings::Apply(const UObject* World)
 {
     Data.Clamp();
-    ABoothShow::SetFlashing(!Data.bReducedFlashing);
+    if (ABoothShow::Flashing() != !Data.bReducedFlashing)
+        ABoothShow::SetFlashing(!Data.bReducedFlashing);
     if (!World)
         return;
+    if (Data.MixMode == 0)
+    {
+        if (ABoothPlayer* Player = Cast<ABoothPlayer>(UGameplayStatics::GetPlayerPawn(World, 0)))
+            if (Player->IsBentIn())
+                Player->SetBentIn(false);
+    }
     if (ABoothDeck* Deck = ABoothDeck::Get(World))
     {
+        const int32 PrevMode = Deck->Mode;
         Deck->Mode = Data.MixMode;
+        if (PrevMode == 1 && Data.MixMode == 0)
+            Deck->ResetManualState();
         Deck->SetTempoRangeIndex(Data.TempoRangeIndex);
         Deck->SetCrossfaderCurve(Data.CrossfaderCurve);
         Deck->SetCueMix(Data.CueMix);
@@ -131,6 +146,7 @@ void FBoothSettingsUI::RefreshDevices()
 void FBoothSettingsUI::Open(const UObject* World)
 {
     FBoothSettings::Get().Load();
+    FBoothSettings::Get().Data.bReducedFlashing = !ABoothShow::Flashing();
     bOpen = true;
     DragAction = 0;
     RefreshDevices();
@@ -414,7 +430,19 @@ bool FBoothSettingsUI::HandleKeyDown(const UObject* World, const FKey& Key, bool
 {
     if (!bOpen)
         return false;
-    if (Key == EKeys::Escape || Key == EKeys::O)
+    if (Key == EKeys::Escape)
+    {
+        if (World)
+            if (UWorld* W = World->GetWorld())
+                if (UBoothMidi* Midi = W->GetSubsystem<UBoothMidi>(); Midi && Midi->IsLearning())
+                {
+                    Midi->CancelLearn();
+                    return true;
+                }
+        Close(World);
+        return true;
+    }
+    if (Key == EKeys::O)
     {
         Close(World);
         return true;

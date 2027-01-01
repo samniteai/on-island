@@ -228,7 +228,9 @@ public:
     std::atomic<bool> bBeatFxOn{false};
     std::atomic<float> CueMix{0.f}, CueGain{0.85f};
     std::atomic<bool> bSplitCue{false};
+    bool bIsCarrier = false;
     int32 SampleRateHz() const { return Rate; }
+    virtual void BeginDestroy() override;
     void SetSong(TSharedPtr<FBoothSong> S, int32 D);
     void ReadBus(const FString& File); // the knobs of the drum bus, one a line. Before Start
     void SeekTo(double Seconds, int32 D);
@@ -369,6 +371,7 @@ public:
     void SetCrossfaderCurve(int32 Curve);
     void SetColorResonance(int32 D, float Res);
     void SetPitchBendHold(int32 D, int32 Dir);
+    void ResetManualState();
     void TriggerHotCue(int32 D, int32 Slot);
     void ClearHotCue(int32 D, int32 Slot);
     void AutoLoop(int32 D, float Beats);
@@ -480,6 +483,7 @@ public:
     void ExitBooth()
     {
         ReleaseRoll();
+        ResetManualState();
         bDeparting = true;
         Audio->InBooth = false;
     }

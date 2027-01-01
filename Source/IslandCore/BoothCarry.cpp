@@ -1,4 +1,5 @@
 #include "BoothCarry.h"
+#include "BoothCueAudio.h"
 #include "BoothDeck.h"
 #include "BoothVenues.h"
 #include "IslandCore.h"
@@ -87,6 +88,7 @@ struct FBoothCarrier
         int32 Hz = Dev->GetSampleRate();
         Core = NewObject<UBoothAudio>(GetTransientPackage());
         Core->AddToRoot();
+        Core->bIsCarrier = true;
         // The confirmation chooses the destination, before its level loads.
         // Prepare the new return off the render thread. The previous menu
         // return keeps its tail during the transition into the chosen one.
@@ -126,6 +128,7 @@ struct FBoothCarrier
         In = MakeShared<FBoothRelay>();
         Listen(*Core, *D->Audio, In);
         Voice->Play();
+        BoothCueAudio::ClaimProducer(Core);
         return true;
     }
 
@@ -250,5 +253,6 @@ void FBoothCarry::Settle(const ABoothDeck* D)
         FScopeLock L(&D->Audio->Lock);
         D->Audio->Takes.Reset();
     }
+    BoothCueAudio::ClaimProducer(D->Audio);
     Drop();
 }

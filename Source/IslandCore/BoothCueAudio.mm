@@ -4,10 +4,28 @@ namespace BoothCueAudio
 {
     namespace
     {
+        std::atomic<const void*> GProducer{nullptr};
         std::atomic<int32_t> GToneTarget{0};
         std::atomic<int32_t> GToneRemain{0};
         double GTonePhase = 0.0;
         int32_t GToneTotal = 72000;
+    }
+
+    void ClaimProducer(const void* Producer)
+    {
+        GProducer.store(Producer, std::memory_order_release);
+    }
+
+    void ReleaseProducer(const void* Producer)
+    {
+        const void* Expected = Producer;
+        GProducer.compare_exchange_strong(Expected, nullptr, std::memory_order_acq_rel);
+    }
+
+    bool IsProducer(const void* Producer)
+    {
+        const void* Current = GProducer.load(std::memory_order_acquire);
+        return Current == nullptr || Current == Producer;
     }
 
     void TriggerTestTone(int32_t Target)

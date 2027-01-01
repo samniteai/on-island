@@ -57,11 +57,17 @@ bool UBoothAudio::Init(int32& SampleRate)
     BeatFx.Init(Rate);
     for (FBoothVoice& V : Deck)
         V.PrepareDsp(Rate);
-    CueScratch.SetNumZeroed(4096);
+    CueScratch.SetNumZeroed(16384);
     const FBoothAcoustics Shared = FBoothAcoustics::Lobby();
     LobbyRoom.Init(Rate, Shared.Decay, Shared.SkyScale);
     LobbyMix = FlightLanding.load() == InLobby ? 1.f : 0.f;
     return true;
+}
+
+void UBoothAudio::BeginDestroy()
+{
+    BoothCueAudio::ReleaseProducer(this);
+    Super::BeginDestroy();
 }
 struct FBusEase
 {
@@ -276,12 +282,12 @@ int32 UBoothAudio::OnGenerateAudio(float* Out, int32 Num)
     // The fills follow the front pair. At the Terrace rail the front pair
     // travels 615.88 cm against 329.46 cm for the monitors.
     const int32 Late = Space.bLoft ? FMath::RoundToInt(Rate * .00835027f) : Rate * 8 / 1000;
-    const bool bCueOut = BoothCueAudio::IsRunning();
+    const bool bOwnsExternal = BoothCueAudio::IsProducer(this);
+    const bool bCueOut = bOwnsExternal && BoothCueAudio::IsRunning();
     const float CueMixNow = FMath::Clamp(CueMix.load(std::memory_order_relaxed), 0.f, 1.f);
     const float CueGainNow = FMath::Clamp(CueGain.load(std::memory_order_relaxed), 0.f, 1.5f);
     const bool bSplitNow = bSplitCue.load(std::memory_order_relaxed);
-    if (bCueOut && CueScratch.Num() < Num)
-        CueScratch.SetNumZeroed(Num);
+    const int32 CueCap = CueScratch.Num();
     const bool bFxActive = bBeatFxOn.load(std::memory_order_relaxed) || BeatFx.Wet > 0.0005f;
     const int32 FxType = BeatFxType.load(std::memory_order_relaxed);
     const int32 FxTarget = BeatFxTarget.load(std::memory_order_relaxed);
@@ -310,7 +316,7 @@ int32 UBoothAudio::OnGenerateAudio(float* Out, int32 Num)
         }
         if (bFxActive && FxTarget == 2)
             BeatFx.Process(FxType, bFxOn, FxDepth, FxBps, FxDivBeats, A, B);
-        if (bCueOut)
+        if (bCueOut && I + 1 < CueCap)
         {
             float OutCueL, OutCueR;
             if (bSplitNow)
@@ -454,23 +460,32 @@ int32 UBoothAudio::OnGenerateAudio(float* Out, int32 Num)
         const float M = Master;
         LoudL = FMath::Sqrt(SumL / Heads) * M;
         LoudR = FMath::Sqrt(SumR / Heads) * M;
-        // Post-PA Master & Headphone Cue routing (including optional Settings Test Tone)
-        float* CueBuf = bCueOut ? CueScratch.GetData() : nullptr;
-        BoothCueAudio::MixTestTone(Out, CueBuf, uint32(Heads), Rate);
-        if (BoothCueAudio::IsSplitMode())
+        // Post-PA Master & Headphone Cue routing (strictly single-producer guarded via bOwnsExternal)
+        if (bOwnsExternal)
         {
-            BoothCueAudio::PushSplitAudio(Out, CueBuf, uint32(Heads));
-            FMemory::Memzero(Out, Num * sizeof(float));
-        }
-        else
-        {
-            if (bCueOut)
-                BoothCueAudio::PushCueAudio(CueBuf, uint32(Heads));
-            if (BoothCueAudio::IsMasterRoutedExternally())
+            const uint32 SafeFrames = uint32(FMath::Min(Heads, CueCap / 2));
+            float* CueBuf = bCueOut ? CueScratch.GetData() : nullptr;
+            BoothCueAudio::MixTestTone(Out, CueBuf, SafeFrames, Rate);
+            if (BoothCueAudio::IsSplitMode())
             {
-                BoothCueAudio::PushMasterAudio(Out, uint32(Heads));
+                BoothCueAudio::PushSplitAudio(Out, CueBuf, SafeFrames);
                 FMemory::Memzero(Out, Num * sizeof(float));
             }
+            else
+            {
+                if (bCueOut)
+                    BoothCueAudio::PushCueAudio(CueBuf, SafeFrames);
+                if (BoothCueAudio::IsMasterRoutedExternally())
+                {
+                    BoothCueAudio::PushMasterAudio(Out, SafeFrames);
+                    FMemory::Memzero(Out, Num * sizeof(float));
+                }
+            }
+        }
+        else if (BoothCueAudio::IsMasterRoutedExternally() || BoothCueAudio::IsSplitMode())
+        {
+            // Secondary engine during level handoff: silence USynthComponent output to avoid OS default leak
+            FMemory::Memzero(Out, Num * sizeof(float));
         }
     }
     return Num;
@@ -612,6 +627,11 @@ void ABoothDeck::Guard()
 
 void ABoothDeck::EndPlay(const EEndPlayReason::Type Why)
 {
+    ReleaseRoll();
+    HoldBendDir[0] = HoldBendDir[1] = 0;
+    bCueHeld[0] = bCueHeld[1] = false;
+    if (Audio)
+        BoothCueAudio::ReleaseProducer(Audio);
 #if PLATFORM_MAC
     if (auto* Workers = GDeckWorkers.Find(this))
     {
@@ -622,7 +642,8 @@ void ABoothDeck::EndPlay(const EEndPlayReason::Type Why)
             ++Ticket;
     }
 #endif
-    if (Why == EEndPlayReason::Quit || Why == EEndPlayReason::EndPlayInEditor)
+    if (Why == EEndPlayReason::Quit || Why == EEndPlayReason::EndPlayInEditor ||
+        (Why == EEndPlayReason::Destroyed && !FBoothCarry::Busy()))
     {
         BoothCueAudio::Shutdown();
         GBoothOpeningPlayed = false;
@@ -677,8 +698,10 @@ void ABoothDeck::BeginPlay()
     if (FBoothCarry::Give(this))
     {
         Audio->Start();
+        FBoothSettings::Get().Apply(this);
         return;
     } // it came along from the club before
+    BoothCueAudio::ClaimProducer(Audio);
     Audio->Start();
     if (FirstSong.IsEmpty() && Own.Num() > 2)
     {
@@ -1343,6 +1366,43 @@ void ABoothDeck::SetPitchBendHold(int32 D, int32 Dir)
     }
 }
 
+void ABoothDeck::ResetManualState()
+{
+    HoldBendDir[0] = HoldBendDir[1] = 0;
+    bCueHeld[0] = bCueHeld[1] = false;
+    bHands = false;
+    CrossAt = 0.5f;
+    if (!Audio)
+        return;
+    {
+        FScopeLock L(&Audio->Lock);
+        Audio->bBeatFxOn = false;
+        Audio->BeatFx.Reset();
+        for (int32 D = 0; D < UBoothAudio::Decks; ++D)
+        {
+            FBoothVoice& V = Audio->Deck[D];
+            V.bHand = false;
+            V.Bend = 0.f;
+            V.bLoopActive = false;
+            V.bLoopRoll = false;
+            V.bSlipMode = false;
+            V.SlipFrame = -1.0;
+            V.SlipHeard = -1.0;
+            V.LoopInFrame = -1.0;
+            V.LoopOutFrame = -1.0;
+            V.bKeyLock = false;
+            V.bCuePfl = false;
+            V.bKillHigh = false;
+            V.bKillMid = false;
+            V.bKillLow = false;
+            V.ColorFxMode = 0;
+            V.ColorRes = 0.35f;
+            V.Color = 0.f;
+            V.Cross = 1.f;
+        }
+    }
+}
+
 void ABoothDeck::InstantDouble(int32 DestDeck)
 {
     DestDeck &= 1;
@@ -1352,6 +1412,7 @@ void ABoothDeck::InstantDouble(int32 DestDeck)
     Touched();
     const FBoothVoice& Src = Audio->Deck[SrcDeck];
     FBoothVoice& Dst = Audio->Deck[DestDeck];
+    HoldBendDir[DestDeck] = 0;
     On[DestDeck] = On[SrcDeck];
     {
         FScopeLock L(&Audio->Lock);
@@ -1363,6 +1424,7 @@ void ABoothDeck::InstantDouble(int32 DestDeck)
     Dst.bKeyLock = Src.bKeyLock.load();
     Dst.bSlipMode = Src.bSlipMode.load();
     bQuantize[DestDeck] = bQuantize[SrcDeck];
+    LoopBeats[DestDeck] = LoopBeats[SrcDeck];
     CueAt[DestDeck] = CueAt[SrcDeck];
     Smooth[DestDeck] = Smooth[SrcDeck];
     for (int32 Slot = 0; Slot < NumHotCues; ++Slot)

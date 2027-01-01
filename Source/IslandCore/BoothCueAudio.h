@@ -157,6 +157,11 @@ namespace BoothCueAudio
     /** True when running single-clock 4-channel split (Mode 2). */
     bool IsSplitMode();
 
+    /** Single-producer ownership guard so at most one UBoothAudio pushes to SPSC ring buffers during level travel. */
+    void ClaimProducer(const void* Producer);
+    void ReleaseProducer(const void* Producer);
+    bool IsProducer(const void* Producer);
+
     /** Push stereo Cue audio (Mode 1). */
     void PushCueAudio(const float* InterleavedStereo, uint32_t Frames);
 
