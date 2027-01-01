@@ -4,6 +4,8 @@
 #include "CoreMinimal.h"
 #include <atomic>
 #include "Framework/Application/IInputProcessor.h"
+#include "BoothConsole.h"
+#include "BoothSettings.h"
 #include "BoothVenues.h"
 
 struct FCrateSong
@@ -66,10 +68,7 @@ public:
     virtual bool HandleKeyDownEvent(FSlateApplication& App, const FKeyEvent& E) override;
     virtual bool HandleMouseButtonDownEvent(FSlateApplication& App, const FPointerEvent& E) override;
 
-    virtual bool HandleMouseButtonDoubleClickEvent(FSlateApplication& App, const FPointerEvent& E) override
-    {
-        return HandleMouseButtonDownEvent(App, E);
-    } // a fast second click is a click too
+    virtual bool HandleMouseButtonDoubleClickEvent(FSlateApplication& App, const FPointerEvent& E) override;
 
     virtual bool HandleMouseMoveEvent(FSlateApplication& App, const FPointerEvent& E) override;
     virtual bool HandleMouseButtonUpEvent(FSlateApplication& App, const FPointerEvent& E) override;
@@ -85,7 +84,14 @@ public:
 
     bool IsOpen() const { return bOpen; }
 
-    bool Pointing() const { return bOpen || bQueue || bAsk; } // the mouse is a pointer now, not your head
+    bool Pointing() const
+    {
+        return bOpen || bQueue || bAsk || SettingsUI.bOpen || ConsoleUI.bVisible;
+    } // the mouse is a pointer now, not your head
+
+    void DrawOverlay(float W, float H, float Dt);
+    void OpenSettings();
+    void CancelAllHolds();
 
     bool IsConfirming() const { return bAsk; }
 
@@ -104,6 +110,8 @@ public:
 
     void Ask(bool bOn)
     {
+        if (bOn)
+            CancelAllHolds();
         bAsk = bOn;
         Spots.Reset();
         AskAt = 0;
@@ -131,6 +139,14 @@ private:
     bool bMenuPress = false, bRefreshInput = true;
     float RetryLook = 0;
     FBoothVenues Arcade;
+    FBoothSettingsUI SettingsUI;
+    FBoothConsole ConsoleUI;
+    bool bCueKeyHeld = false, bRollKeyHeld = false, bBendKeyHeld = false;
+    bool bHadViewportFocus = false;
+    bool bRightFocusDrag = false;
+    FVector2D RightFocusLast = FVector2D::ZeroVector;
+    int32 CueKeyDeck = 0, RollKeyDeck = 0, BendKeyDeck = 0;
+    float RollKeyBeats = 0.5f;
     FName Next_; // the arcade menu, and the level to load when the club you picked is another one
     TWeakObjectPtr<class ABoothHud> Hud;
     bool bAsk = false;

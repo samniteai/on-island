@@ -3,6 +3,8 @@
 #pragma once
 #include "CoreMinimal.h"
 #include "BoothSong.h"
+#include "BoothDspCore.h"
+#include "BoothFxRack.h"
 #include <atomic>
 
 struct FBoothSplit // cuts sound in two at one pitch, steep enough that a killed bass is really gone (24 dB an
@@ -65,8 +67,9 @@ struct FBoothSweep // the filter knob: down is a low pass, up is a high pass, th
 
     static float HighHz(float X) { return 12 * FMath::Pow(9000 / 12.f, FMath::Clamp(X, 0.f, 1.f)); }
 
-    /** Once per sample, before the two sides. False: the knob is in the middle and nothing has to be done. */
-    FORCEINLINE bool Step(float Goal, float Rate)
+    /** Once per sample, before the two sides. False: the knob is in the middle and nothing has to be done.
+        Default Resonance = 0.35 reproduces stock 1.54 / 0.55 Butterworth-ring damping identically. */
+    FORCEINLINE bool Step(float Goal, float Rate, float Resonance = 0.35f)
     {
         At += (Goal - At) * .0022f;
         const bool bOn = FMath::Abs(Goal) > .001f || FMath::Abs(At) > .004f;
@@ -85,10 +88,13 @@ struct FBoothSweep // the filter knob: down is a low pass, up is a high pass, th
         {
             Left = 16;
             const float Lo = LowHz(At), Hi = HighHz(At);
-            Cut[0].Set(Lo, Rate, 1.54f);
-            Cut[1].Set(Lo, Rate, .55f);
-            Cut[2].Set(Hi, Rate, 1.54f);
-            Cut[3].Set(Hi, Rate, .55f);
+            const bool bDefault = FMath::Abs(Resonance - 0.35f) < 0.005f;
+            const float Ring1 = bDefault ? 1.54f : FMath::Lerp(1.85f, 0.65f, FMath::Clamp(Resonance, 0.f, 1.f));
+            const float Ring2 = bDefault ? 0.55f : FMath::Lerp(0.90f, 0.14f, FMath::Clamp(Resonance, 0.f, 1.f));
+            Cut[0].Set(Lo, Rate, Ring1);
+            Cut[1].Set(Lo, Rate, Ring2);
+            Cut[2].Set(Hi, Rate, Ring1);
+            Cut[3].Set(Hi, Rate, Ring2);
         }
         return true; // both cuts always run, so passing through the middle never clicks
     }
@@ -197,20 +203,39 @@ struct FBoothVoice
         Color{0.f}; // Color is the filter knob, -1 to 1
     std::atomic<float> AutoLift{0.f}; // only the outgoing record, never the room or the new kick
     std::atomic<double> Push{0}; // seconds of record moved by hand and not played yet
+    // opt-in Manual DJ controls (inert by default in Mode == 0)
+    std::atomic<bool> bKeyLock{false}, bCuePfl{false}, bSlipMode{false};
+    std::atomic<bool> bKillHigh{false}, bKillMid{false}, bKillLow{false};
+    std::atomic<int32> ColorFxMode{0}; // 0: stock FBoothSweep, 1..6: BoothFxRack::EColorFxMode
+    std::atomic<float> ColorRes{0.35f}; // 0..1 resonance (0.35 = stock Butterworth-ring filter)
+    std::atomic<bool> bLoopActive{false}, bLoopRoll{false};
+    std::atomic<double> LoopInFrame{-1.0}, LoopOutFrame{-1.0};
     // told back
-    std::atomic<double> Heard{0};
+    std::atomic<double> Heard{0}, SlipHeard{-1.0};
     std::atomic<float> Speed{0.f}, Loud{0.f};
     // only touched while the sound's lock is held
     TSharedPtr<FBoothSong> Song;
     double Frame = 0;
+    double SlipFrame = -1.0;
 
     FBoothOpeningFilter Opening;
+
+    /** Pre-allocate Key Lock & Color FX buffers once during UBoothAudio::Init() (zero audio-thread allocations). */
+    void PrepareDsp(float Rate)
+    {
+        if (!KeyLock)
+            KeyLock = MakeUnique<BoothDsp::FKeyLockEngine>();
+        KeyLock->Init(Rate);
+        ColorFx.Init(Rate);
+    }
 
     void Load(TSharedPtr<FBoothSong> S)
     {
         Song = S;
         Frame = 0;
+        SlipFrame = -1.0;
         Heard = 0;
+        SlipHeard = -1.0;
         Push = 0;
         Old = 0;
         Spin = 0;
@@ -219,6 +244,13 @@ struct FBoothVoice
         Lift = {};
         Set = 0;
         Opening = {};
+        bLoopActive = false;
+        bLoopRoll = false;
+        LoopInFrame = -1.0;
+        LoopOutFrame = -1.0;
+        if (KeyLock)
+            KeyLock->Reset();
+        ColorFx.Reset();
     }
 
     void Seek(double Sec)
@@ -242,6 +274,8 @@ struct FBoothVoice
         }
         Frame = To;
         Home = -1;
+        if (KeyLock)
+            KeyLock->Reset();
     }
 
     void Begin(float Rate)
@@ -260,23 +294,27 @@ struct FBoothVoice
         Ch = Song ? Song->Channels : 2;
         Frames = Song ? Song->Pcm.Num() / Ch : 0;
         Step = Song ? double(Song->SampleRate) / Rate : 1;
+        SongBpm = Song && Song->Bpm > 20.f ? Song->Bpm : 124.f;
         bGo = bRun && Song;
         bHeld = bHand;
         if (Home >= 0 && (bGo || bHeld))
             Jump(Home);
         Lift.Target = bGo ? AutoLift.load(std::memory_order_relaxed) : 0.f;
-        Goal[0] = Low;
-        Goal[1] = Mid;
-        Goal[2] = High;
+        Goal[0] = bKillLow.load(std::memory_order_relaxed) ? 0.f : Low.load();
+        Goal[1] = bKillMid.load(std::memory_order_relaxed) ? 0.f : Mid.load();
+        Goal[2] = bKillHigh.load(std::memory_order_relaxed) ? 0.f : High.load();
         Goal[3] = Trim;
         Goal[4] = FMath::Pow(Fader.load(), 1.4f) * Cross;
         Sum = 0;
         Count = 0;
         Want = Tempo + Bend;
         Todo = Push.exchange(0);
+        bWantKeyLock = bKeyLock.load(std::memory_order_relaxed);
+        ActiveColorMode = ColorFxMode.load(std::memory_order_relaxed);
+        ActiveColorRes = ColorRes.load(std::memory_order_relaxed);
     }
 
-    FORCEINLINE void Add(float& L, float& R)
+    FORCEINLINE void Add(float& L, float& R, float* OutPflL = nullptr, float* OutPflR = nullptr)
     {
         if (!P)
             return;
@@ -293,12 +331,38 @@ struct FBoothVoice
             Spin += ((bGo ? Want : 0.f) - Spin) * (bGo ? .004f : .0012f); // starts at once, stops like a platter
         for (int32 N = 0; N < 5; ++N)
             Now4[N] += (Goal[N] - Now4[N]) * .0015f;
+
+        // Track background slip playhead when Slip Mode or Loop Roll is active
+        if (bGo && (bSlipMode.load(std::memory_order_relaxed) || bLoopRoll.load(std::memory_order_relaxed)))
+        {
+            if (SlipFrame < 0.0)
+                SlipFrame = Frame;
+            SlipFrame += Step * Want;
+            if (SlipFrame >= double(Frames - 2))
+                SlipFrame = double(Frames - 2);
+        }
+        else if (!bSlipMode.load(std::memory_order_relaxed) && !bLoopRoll.load(std::memory_order_relaxed))
+        {
+            SlipFrame = -1.0;
+        }
+
         if (FMath::Abs(Spin) < .0005f)
         {
             if (Home >= 0)
                 Jump(Home);
             return;
         }
+
+        const bool bLoop = bLoopActive.load(std::memory_order_relaxed) && Spin > 0.f;
+        const double InF = LoopInFrame.load(std::memory_order_relaxed);
+        const double OutF = LoopOutFrame.load(std::memory_order_relaxed);
+        const bool bUseStretch = bWantKeyLock && KeyLock && KeyLock->bInitialized && !bHeld && Spin > 0.2f &&
+                                 Spin < 3.0f && FMath::Abs(Spin - 1.f) >= 0.0005f;
+
+        // Loop wrap for non-Key-Lock playback (Key Lock handles crossfaded loop wrap internally without resetting STFT)
+        if (!bUseStretch && bLoop && OutF > InF + 128.0 && Frame >= OutF)
+            Jump(BoothDsp::WrapLoopFrame(Frame, true, InF, OutF));
+
         const int64 F = FMath::FloorToInt64(Frame);
         if (F < 1 || F + 2 >= Frames)
         {
@@ -312,16 +376,28 @@ struct FBoothVoice
             }
             return;
         }
-        const float T = Frame - F;
+
         float X[2];
-        const int16* Q = P + (F - 1) * Ch;
-        for (int32 C = 0; C < 2; ++C)
+        if (bUseStretch)
         {
-            const int32 O = C ? Ch - 1 : 0;
-            const float A = Q[O], B = Q[O + Ch], D = Q[O + 2 * Ch], E = Q[O + 3 * Ch], M0 = (D - A) * .5f,
-                        M1 = (E - B) * .5f;
-            X[C] = (((2 * B - 2 * D + M0 + M1) * T + (3 * D - 3 * B - 2 * M0 - M1)) * T + M0) * T + B;
+            KeyLock->Step(P, Ch, Frames, Frame, Step * double(Spin), bLoop, InF, OutF, X[0], X[1], Step);
         }
+        else
+        {
+            if (KeyLock && KeyLock->bPrimed)
+                KeyLock->Reset();
+            const float T = Frame - F;
+            const int16* Q = P + (F - 1) * Ch;
+            for (int32 C = 0; C < 2; ++C)
+            {
+                const int32 O = C ? Ch - 1 : 0;
+                const float A = Q[O], B = Q[O + Ch], D = Q[O + 2 * Ch], E = Q[O + 3 * Ch], M0 = (D - A) * .5f,
+                            M1 = (E - B) * .5f;
+                X[C] = (((2 * B - 2 * D + M0 + M1) * T + (3 * D - 3 * B - 2 * M0 - M1)) * T + M0) * T + B;
+            }
+            Frame += Step * Spin;
+        }
+
         if (Old > 0)
         {
             const int64 G = FMath::FloorToInt64(OldAt);
@@ -339,11 +415,12 @@ struct FBoothVoice
             for (int32 C = 0; C < 2; ++C)
                 X[C] = Opening.Run(C, X[C]);
         const bool bLift = Lift.Step();
-        const bool bSweep = Sweep.Step(Color.load(std::memory_order_relaxed), Set);
-        Frame += Step * Spin;
+        const float ColorGoal = Color.load(std::memory_order_relaxed);
+        const bool bSweep = ActiveColorMode == 0 && Sweep.Step(ColorGoal, Set, ActiveColorRes);
         const float Gain = FMath::Min(1.f, FMath::Abs(Spin) * 12) / 32768.f;
         const bool bFlat = FMath::Abs(Now4[0] - 1) + FMath::Abs(Now4[1] - 1) + FMath::Abs(Now4[2] - 1) < .002f;
         Eq += ((bFlat ? 0.f : 1.f) - Eq) * .002f;
+        float MixOut[2];
         for (int32 C = 0; C < 2; ++C)
         {
             const float In = X[C] * Gain;
@@ -353,9 +430,24 @@ struct FBoothVoice
             float Mix = FMath::Lerp(In, Lo * Now4[0] + Md * Now4[1] + Hi * Now4[2], Eq) * Now4[3];
             if (bSweep)
                 Mix = Sweep.Run(C, Mix);
+            MixOut[C] = Mix;
+        }
+        if (ActiveColorMode > 0)
+            ColorFx.Process(ActiveColorMode, ColorGoal, SongBpm * FMath::Max(0.25f, Want), MixOut[0], MixOut[1],
+                            ActiveColorRes);
+        for (int32 C = 0; C < 2; ++C)
+        {
+            float Mix = MixOut[C];
             if (bLift)
                 Mix = Lift.Run(C, Mix);
             Sum += Mix * Mix;
+            if (OutPflL && OutPflR && bCuePfl.load(std::memory_order_relaxed))
+            {
+                if (C == 0)
+                    *OutPflL += Mix;
+                else
+                    *OutPflR += Mix;
+            }
             (C ? R : L) += Mix * Now4[4];
         }
         ++Count;
@@ -371,7 +463,10 @@ struct FBoothVoice
             }
         }
         if (Song)
+        {
             Heard = (Home >= 0 ? Home : Frame) / Song->SampleRate;
+            SlipHeard = SlipFrame >= 0.0 ? (SlipFrame / Song->SampleRate) : -1.0;
+        }
         Speed = Spin;
         Loud = Count ? FMath::Sqrt(Sum / Count) : 0.f;
     }
@@ -391,7 +486,11 @@ struct FBoothVoice
     }
 
     /** How much of its bass is left, 0 to 1: the low knob and the filter together. */
-    float Bass() const { return FMath::Min(1.f, Low.load()) * (1 - FMath::SmoothStep(.22f, .55f, Color.load())); }
+    float Bass() const
+    {
+        const float LVal = bKillLow.load(std::memory_order_relaxed) ? 0.f : Low.load();
+        return FMath::Min(1.f, LVal) * (1 - FMath::SmoothStep(.22f, .55f, Color.load()));
+    }
 
     /** The filter knob, 0 to 1 on the unit: a small dead spot in the middle, so centre is really off. */
     static float Tint(float V)
@@ -411,9 +510,13 @@ private:
     int64 Frames = 0;
     double Home = -1, Step = 1, Todo = 0, Move = 0, OldAt = 0;
     float Old = 0;
-    bool bGo = false, bHeld = false;
-    float Set = 0, Want = 1, Spin = 0, Eq = 0, Sum = 0, Goal[5] = {1, 1, 1, 1, 1}, Now4[5] = {1, 1, 1, 1, 1};
+    bool bGo = false, bHeld = false, bWantKeyLock = false;
+    int32 ActiveColorMode = 0;
+    float Set = 0, Want = 1, Spin = 0, Eq = 0, Sum = 0, SongBpm = 124.f, ActiveColorRes = 0.35f,
+          Goal[5] = {1, 1, 1, 1, 1}, Now4[5] = {1, 1, 1, 1, 1};
     int32 Count = 0;
     FBoothSplit Bot[2], Top[2];
     FBoothSweep Sweep;
+    BoothFxRack::FBoothColorFx ColorFx;
+    TUniquePtr<BoothDsp::FKeyLockEngine> KeyLock;
 };

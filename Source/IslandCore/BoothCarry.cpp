@@ -1,4 +1,5 @@
 #include "BoothCarry.h"
+#include "BoothCueAudio.h"
 #include "BoothDeck.h"
 #include "BoothVenues.h"
 #include "IslandCore.h"
@@ -16,6 +17,8 @@ struct FBoothCarrier
     TSharedPtr<FBoothRelay> In, Out;
     TSharedPtr<FBoothSong> Song;
     bool bOpening = false;
+    bool bInClaimed = false;
+    bool bOutClaimed = false;
     double Given = 0;
     TArray<float> Mix;
     TArray<int16> Pcm;
@@ -87,6 +90,7 @@ struct FBoothCarrier
         int32 Hz = Dev->GetSampleRate();
         Core = NewObject<UBoothAudio>(GetTransientPackage());
         Core->AddToRoot();
+        Core->bIsCarrier = true;
         // The confirmation chooses the destination, before its level loads.
         // Prepare the new return off the render thread. The previous menu
         // return keeps its tail during the transition into the chosen one.
@@ -150,20 +154,28 @@ bool FBoothCarry::Busy()
 
 bool FBoothCarry::Safe()
 {
-    if (!GCarrier || !GCarrier->In || !GCarrier->Core)
+    if (!GCarrier || !GCarrier->In || !GCarrier->Core || !GCarrier->Core->Clocked)
         return true;
     double Swap;
     {
         FScopeLock L(&GCarrier->In->Lock);
         Swap = GCarrier->In->Swap;
     }
-    return Swap >= 0 && GCarrier->Core->Clocked->GetAudioClock() > Swap + .09;
+    const double Clock = GCarrier->Core->Clocked->GetAudioClock();
+    if (!GCarrier->bInClaimed && Swap >= 0 && Clock >= Swap)
+    {
+        GCarrier->bInClaimed = true;
+        BoothCueAudio::ClaimProducer(GCarrier->Core);
+    }
+    return Swap >= 0 && Clock > Swap + .09;
 }
 
 void FBoothCarry::Drop()
 {
     if (!GCarrier)
         return;
+    if (GCarrier->Core)
+        BoothCueAudio::ReleaseProducer(GCarrier->Core);
     if (GCarrier->Voice)
         GCarrier->Voice->Stop();
     GSpent.Emplace(FPlatformTime::Seconds(), MoveTemp(GCarrier));
@@ -210,6 +222,11 @@ bool FBoothCarry::Give(ABoothDeck* D)
         FScopeLock L(&C.Core->Lock);
         C.Core->Takes.Reset();
     }
+    if (!C.bInClaimed)
+    {
+        C.bInClaimed = true;
+        BoothCueAudio::ClaimProducer(C.Core);
+    }
     FBoothCarrier::Listen(A, *C.Core, C.Out);
     D->Put(C.Song, ++D->LoadTicket[0], At, 0, true);
     FBoothCarrier::Copy(A, *C.Core);
@@ -227,14 +244,40 @@ void FBoothCarry::Settle(const ABoothDeck* D)
         S.Value->Free();
         return true;
     });
-    if (!GCarrier || !GCarrier->Out || !D->Audio->Clocked)
+    if (!GCarrier)
+        return;
+    if (!GCarrier->Out)
+    {
+        if (GCarrier->In && !GCarrier->bInClaimed && GCarrier->Core && GCarrier->Core->Clocked)
+        {
+            double InSwap;
+            {
+                FScopeLock L(&GCarrier->In->Lock);
+                InSwap = GCarrier->In->Swap;
+            }
+            if (InSwap >= 0 && GCarrier->Core->Clocked->GetAudioClock() >= InSwap)
+            {
+                GCarrier->bInClaimed = true;
+                BoothCueAudio::ClaimProducer(GCarrier->Core);
+            }
+        }
+        return;
+    }
+    if (!D || !D->Audio || !D->Audio->Clocked)
         return;
     double Swap;
     {
         FScopeLock L(&GCarrier->Out->Lock);
         Swap = GCarrier->Out->Swap;
     }
-    const bool bDone = Swap >= 0 && D->Audio->Clocked->GetAudioClock() > Swap + .5;
+    const double Clock = D->Audio->Clocked->GetAudioClock();
+    // Transfer external audio ownership as soon as Out takes over audio, preserving the relay fade.
+    if (!GCarrier->bOutClaimed && Swap >= 0 && Clock >= Swap)
+    {
+        GCarrier->bOutClaimed = true;
+        BoothCueAudio::ClaimProducer(D->Audio);
+    }
+    const bool bDone = Swap >= 0 && Clock > Swap + .5;
     if (!bDone && Now - GCarrier->Given <= 8)
         return;
     if (bDone)
@@ -249,6 +292,11 @@ void FBoothCarry::Settle(const ABoothDeck* D)
     {
         FScopeLock L(&D->Audio->Lock);
         D->Audio->Takes.Reset();
+    }
+    if (!GCarrier->bOutClaimed)
+    {
+        GCarrier->bOutClaimed = true;
+        BoothCueAudio::ClaimProducer(D->Audio);
     }
     Drop();
 }

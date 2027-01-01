@@ -50,7 +50,8 @@ enum class EArcade : uint8
     Nothing,
     Fly,
     Quit,
-    Connect
+    Connect,
+    Settings
 };
 
 class FBoothVenues

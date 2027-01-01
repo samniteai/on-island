@@ -4,6 +4,7 @@
 #include "GameFramework/Actor.h"
 #include "BoothSong.h"
 #include "BoothPlatter.h"
+#include "BoothConsoleMath.h"
 #include "BoothScreens.generated.h"
 
 class UTextureRenderTarget2D;
@@ -45,6 +46,19 @@ struct FPlayerFace
     float Tempo = 1;
 };
 
+/** Captured 3D hardware mesh transform, bounds, and asset-blind top-face surface for interactive console mode. */
+struct FBoothHardwareUnit
+{
+    TWeakObjectPtr<UStaticMeshComponent> Mesh;
+    TWeakObjectPtr<UStaticMeshComponent> ScreenMesh;
+    TWeakObjectPtr<UStaticMeshComponent> JogWheelMesh;
+    FTransform WorldTransform = FTransform::Identity;
+    FBox LocalBounds = FBox(ForceInit);
+    FBox WorldBounds = FBox(ForceInit);
+    BoothConsoleMath::FUnitSurface Surface;
+    bool bValid = false;
+};
+
 /** Finds the players by their tags P1 to P4. The master player shows the song that is playing; the others hold the
  * next ones. */
 UCLASS()
@@ -59,6 +73,24 @@ public:
     TOptional<FVector> PlayerAnchor[2], MixerEdge;
     FVector MixerTop = FVector::ZeroVector;
     TOptional<FVector> RollAnchor; // world position of the effects unit's upper lip
+
+    // Asset-blind 3D hardware spatial capture (P2, BostromMixer, P3, BostromFX, plus optional P1/P4)
+    FBoothHardwareUnit HardwareUnits[static_cast<int32>(BoothConsoleMath::EHardwareUnit::Count)];
+    BoothConsoleMath::FAxisAdjust HardwareAdjust[static_cast<int32>(BoothConsoleMath::EHardwareUnit::Count)];
+    BoothConsoleMath::FConsoleLayoutConfig ConsoleLayout = BoothConsoleMath::FConsoleLayoutConfig::MakeDefault();
+    BoothConsoleMath::FBoothFrame ConsoleFrame;
+    FBox ConsoleUnionBounds = FBox(ForceInit);
+
+    void RebuildConsoleSurfaces();
+    bool ReloadConsoleLayout(FString* OutSourcePath = nullptr);
+    bool HasValid3DConsole() const;
+    void LogHardwareLayout() const;
+    static FString ConsoleLayoutFilePath();
+    const BoothConsoleMath::FUnitSurface* GetUnitSurface(BoothConsoleMath::EHardwareUnit Unit) const;
+    FBox GetFocusBounds(BoothConsoleMath::EConsoleFocus Focus) const;
+    BoothConsoleMath::ECdjScreenTab GetDeckScreenTab(int32 DeckIdx) const;
+    void SetDeckScreenTab(int32 DeckIdx, BoothConsoleMath::ECdjScreenTab Tab);
+    void MarkScreenDirty(int32 DeckIdx);
     void Zoom(int32 Steps); // + closer, - further out. Both decks together, so the beats stay comparable
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Booth")
     float Seconds = 7; // how much music fits across the screen
@@ -91,7 +123,10 @@ private:
     float Wait = 0;
     int32 Turn = 0;
     bool bStale[2] = {}, bAgain = false;
+    BoothConsoleMath::ECdjScreenTab DeckScreenTab[2] = {BoothConsoleMath::ECdjScreenTab::Perform,
+                                                        BoothConsoleMath::ECdjScreenTab::Perform};
+    uint32 LastTelemetryHash[2] = {};
     void Draw(FPlayerFace& F, int32 Number, bool bPlaying);
-    void DrawJog(FPlayerFace& F, bool bPlaying);
+    void DrawJog(FPlayerFace& F, int32 DeckIdx, bool bPlaying);
     void Text(FCanvas* C, float X, float Y, const FString& S, float Px, FLinearColor Col, int32 Align = 0);
 };

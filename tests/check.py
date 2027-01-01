@@ -19,7 +19,7 @@ def compile_and_run(source, build):
     strict = ["-Werror"] if sys.platform == "darwin" else []
     subprocess.run(
         [
-            os.environ.get("CXX", "c++"), "-std=c++17", "-O2", "-Wall", "-Wextra", *strict,
+            os.environ.get("CXX", "c++"), "-std=c++17", "-O2", "-Wall", "-Wextra", *strict, "-pthread",
             "-I", ROOT / "Source" / "IslandCore", source, "-o", executable,
         ],
         check=True,
@@ -48,6 +48,8 @@ def main():
         check_example(compile_and_run(ROOT / "examples" / "cues.cpp", build))
         compile_and_run(ROOT / "tests" / "accents.cpp", build)
         print("PASS playback, reduced flashing and snare movement")
+        compile_and_run(ROOT / "tests" / "console_dsp.cpp", build)
+        print("PASS manual DJ console DSP, Key Lock, Color/Beat FX, cue buffer and settings")
 
     if sys.platform == "darwin":
         subprocess.run([sys.executable, "-IBu", ROOT / "tests" / "run.py"], check=True)

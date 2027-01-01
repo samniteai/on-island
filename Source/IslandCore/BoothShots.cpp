@@ -751,6 +751,8 @@ void ABoothHud::BeginPlay()
 void ABoothHud::EndPlay(const EEndPlayReason::Type Why)
 {
     FBoothCrate::bLeaving = true;
+    if (List)
+        List->CancelAllHolds();
     if (List && FSlateApplication::IsInitialized())
         FSlateApplication::Get().UnregisterInputPreProcessor(List);
 #if PLATFORM_MAC
@@ -788,6 +790,9 @@ void ABoothHud::Decks(float W, float H, float U)
     const ABoothScreens* S = ABoothScreens::Get(this);
     if (!D || !S || D->Mode != 1)
         return;
+    if (const ABoothPlayer* P = Cast<ABoothPlayer>(UGameplayStatics::GetPlayerPawn(this, 0));
+        P && P->IsBentIn() && !(List && List->IsOpen()))
+        return; // Console Mode renders its own beat-aligned stacked waveform bridge directly above the decks
     U *= FBoothMenu::TopSize;
     const float Bw = 900 * U, Bh = 92 * U, X = (W - Bw) / 2, Y = 26 * U;
     const FLinearColor Ink(1, .985f, .95f);
@@ -914,16 +919,21 @@ void ABoothHud::DrawHUD()
         if (List)
         {
             List->DrawAsk(W, H, Dt);
+            List->DrawOverlay(W, H, Dt);
             List->DrawFade(W, H, Dt);
         }
         return;
     }
-    if (bClean && !(List && List->Pointing()))
+    const ABoothPlayer* Player = Cast<ABoothPlayer>(UGameplayStatics::GetPlayerPawn(this, 0));
+    const bool bConsoleActive = Player && (Player->IsBentIn() || Player->GetBendAlpha() > 0.02f);
+    if (bClean && !(List && List->Pointing()) && !bConsoleActive)
     {
         NoteFor -= Dt;
         return;
     }
-    Decks(W, H, U);
+    const bool bCleanConsoleOnly = bClean && bConsoleActive && !(List && List->IsOpen());
+    if (!bCleanConsoleOnly)
+        Decks(W, H, U);
     // a quiet hint after you land
     if (!bHinted)
     {
@@ -947,9 +957,13 @@ void ABoothHud::DrawHUD()
     }
     if (List)
     {
-        List->Draw(W, H, Dt);
-        List->DrawBar(W, H);
-        List->DrawQueue(W, H, Dt);
+        if (!bCleanConsoleOnly)
+        {
+            List->Draw(W, H, Dt);
+            List->DrawBar(W, H);
+            List->DrawQueue(W, H, Dt);
+        }
+        List->DrawOverlay(W, H, Dt);
     }
     Hint = NoteFor;
     if (Hint > 0)
@@ -965,7 +979,7 @@ void ABoothHud::DrawHUD()
     {
         List->DrawAsk(W, H, Dt);
         List->DrawFade(W, H, Dt);
-        if (List->Pointing())
+        if (List->Pointing() || bClean)
             return;
     }
     if (!bClean)
