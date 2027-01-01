@@ -24,6 +24,7 @@ struct FBoothSettingsData
     bool bKeyLockDefault = true;
     bool bQuantizeDefault = true;
     int32_t TempoRangeIndex = 0; // 0: +/-6%, 1: +/-10%, 2: +/-16%, 3: Wide (+/-100%)
+    int32_t CrossfaderCurve = 0; // 0: Constant Power, 1: Linear, 2: Scratch Cut
     float WaveformZoom = 7.0f; // seconds across screen (stock default = 7)
     float BeatFxWetDry = 0.50f;
     bool bReducedFlashing = false;
@@ -68,6 +69,7 @@ struct FBoothSettingsData
             AudioBufferFrames != 1024)
             AudioBufferFrames = 256;
         TempoRangeIndex = TempoRangeIndex < 0 ? 0 : (TempoRangeIndex > 3 ? 3 : TempoRangeIndex);
+        CrossfaderCurve = CrossfaderCurve < 0 ? 0 : (CrossfaderCurve > 2 ? 2 : CrossfaderCurve);
         WaveformZoom = WaveformZoom < 2.5f ? 2.5f : (WaveformZoom > 60.0f ? 60.0f : WaveformZoom);
         BeatFxWetDry = BeatFxWetDry < 0.0f ? 0.0f : (BeatFxWetDry > 1.0f ? 1.0f : BeatFxWetDry);
     }
@@ -101,13 +103,14 @@ struct FBoothSettingsData
             "  \"key_lock_default\": %s,\n"
             "  \"quantize_default\": %s,\n"
             "  \"tempo_range_index\": %d,\n"
+            "  \"crossfader_curve\": %d,\n"
             "  \"waveform_zoom\": %.2f,\n"
             "  \"beat_fx_wet_dry\": %.4f,\n"
             "  \"reduced_flashing\": %s\n"
             "}\n",
             MixMode, AudioOutputMode, Esc(MasterDeviceUid).c_str(), Esc(CueDeviceUid).c_str(), CueMix, CueGain,
             bSplitCue ? "true" : "false", AudioBufferFrames, bKeyLockDefault ? "true" : "false",
-            bQuantizeDefault ? "true" : "false", TempoRangeIndex, WaveformZoom, BeatFxWetDry,
+            bQuantizeDefault ? "true" : "false", TempoRangeIndex, CrossfaderCurve, WaveformZoom, BeatFxWetDry,
             bReducedFlashing ? "true" : "false");
         return std::string(Buf);
     }
@@ -173,6 +176,8 @@ struct FBoothSettingsData
             bQuantizeDefault = (V == "true" || V == "1");
         if (FindVal("tempo_range_index", V))
             TempoRangeIndex = std::atoi(V.c_str());
+        if (FindVal("crossfader_curve", V))
+            CrossfaderCurve = std::atoi(V.c_str());
         if (FindVal("waveform_zoom", V))
             WaveformZoom = static_cast<float>(std::atof(V.c_str()));
         if (FindVal("beat_fx_wet_dry", V))

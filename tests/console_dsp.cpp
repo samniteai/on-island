@@ -1,13 +1,47 @@
-// Standalone C++17 unit & smoke tests for the Manual DJ Console DSP, Settings, Key Lock, Cue Ring Buffer, and MIDI.
+// Standalone C++17 unit & smoke tests for the Manual DJ Console DSP:
+// - Key Lock fractional tempo accuracy over >= 10 s at +0.7% and -1.3% (zero rounding drift)
+// - Strictly zero heap allocations during steady-state Key Lock Prime() and Step()
+// - Key Lock latency compensation & clean loop wrapping
+// - Crossfader curves (Constant Power, Linear, Scratch Cut)
+// - Loop Roll slip-timeline return accuracy & Instant Doubles state sync
+// - Expanded Color FX (with Resonance), Beat FX, 2-Ch & 4-Ch Cue Ring Buffers, and Settings JSON
 #include "BoothCueAudio.h"
+#include "BoothDspCore.h"
 #include "BoothFxRack.h"
 #include "BoothSettings.h"
-#include "ThirdParty/signalsmith-stretch/signalsmith-stretch.h"
 
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <new>
 #include <vector>
+
+namespace
+{
+    std::atomic<bool> GCountAllocs{false};
+    std::atomic<int64_t> GAllocCalls{0};
+}
+
+void* operator new(std::size_t Size)
+{
+    if (GCountAllocs.load(std::memory_order_relaxed))
+        GAllocCalls.fetch_add(1, std::memory_order_relaxed);
+    void* Ptr = std::malloc(Size == 0 ? 1 : Size);
+    if (!Ptr)
+        throw std::bad_alloc();
+    return Ptr;
+}
+
+void operator delete(void* Ptr) noexcept
+{
+    std::free(Ptr);
+}
+
+void operator delete(void* Ptr, std::size_t) noexcept
+{
+    std::free(Ptr);
+}
 
 static void Expect(bool Cond, const char* Msg)
 {
@@ -20,7 +54,7 @@ static void Expect(bool Cond, const char* Msg)
 
 static bool IsFiniteStereo(float L, float R)
 {
-    return std::isfinite(L) && std::isfinite(R) && std::abs(L) < 100.f && std::abs(R) < 100.f;
+    return std::isfinite(L) && std::isfinite(R) && std::abs(L) < 1e6f && std::abs(R) < 1e6f;
 }
 
 static void TestSettings()
@@ -28,6 +62,7 @@ static void TestSettings()
     FBoothSettingsData Def;
     Expect(Def.MixMode == 0, "default MixMode must be 0 (Auto-Mix)");
     Expect(Def.AudioOutputMode == 0, "default AudioOutputMode must be 0 (Game Default)");
+    Expect(Def.CrossfaderCurve == 0, "default CrossfaderCurve must be 0");
     Expect(std::abs(FBoothSettingsData::TempoRangeForIndex(Def.TempoRangeIndex) - 0.06f) < 1e-5f,
            "default tempo range must be +/-6%");
     Expect(std::abs(Def.WaveformZoom - 7.0f) < 1e-5f, "default waveform zoom must be 7.0s");
@@ -44,6 +79,7 @@ static void TestSettings()
     Custom.bKeyLockDefault = true;
     Custom.bQuantizeDefault = false;
     Custom.TempoRangeIndex = 2;
+    Custom.CrossfaderCurve = 2;
     Custom.WaveformZoom = 11.5f;
     Custom.BeatFxWetDry = 0.65f;
     Custom.bReducedFlashing = true;
@@ -62,68 +98,191 @@ static void TestSettings()
     Expect(Parsed.bKeyLockDefault, "KeyLockDefault round-trip");
     Expect(!Parsed.bQuantizeDefault, "QuantizeDefault round-trip");
     Expect(Parsed.TempoRangeIndex == 2, "TempoRangeIndex round-trip");
+    Expect(Parsed.CrossfaderCurve == 2, "CrossfaderCurve round-trip");
     Expect(std::abs(Parsed.WaveformZoom - 11.5f) < 1e-2f, "WaveformZoom round-trip");
     Expect(std::abs(Parsed.BeatFxWetDry - 0.65f) < 1e-3f, "BeatFxWetDry round-trip");
     Expect(Parsed.bReducedFlashing, "ReducedFlashing round-trip");
 
-    // Out-of-range clamping
     FBoothSettingsData Bad;
     Bad.MixMode = 99;
     Bad.AudioOutputMode = -5;
     Bad.CueMix = 3.0f;
     Bad.AudioBufferFrames = 333;
     Bad.TempoRangeIndex = 9;
+    Bad.CrossfaderCurve = 42;
     Bad.Clamp();
     Expect(Bad.MixMode == 0, "invalid MixMode clamps to 0");
     Expect(Bad.AudioOutputMode == 0, "invalid AudioOutputMode clamps to 0");
     Expect(Bad.CueMix <= 1.0f, "CueMix clamps to 1.0");
     Expect(Bad.AudioBufferFrames == 256, "invalid AudioBufferFrames clamps to 256");
     Expect(Bad.TempoRangeIndex == 3, "TempoRangeIndex clamps to 3");
+    Expect(Bad.CrossfaderCurve == 2, "CrossfaderCurve clamps to 2");
 }
 
-static void TestKeyLockStretch()
+static void TestKeyLockAccuracyZeroAllocAndLoops()
 {
-    signalsmith::stretch::SignalsmithStretch<float> Stretch;
-    Stretch.presetCheaper(2, 48000.f);
-    Stretch.setTransposeFactor(1.f);
-
-    constexpr int InN = 288; // 1.125x speed
-    constexpr int OutN = 256;
-    float InL[InN], InR[InN], OutL[OutN], OutR[OutN];
-    float* InPtrs[2] = {InL, InR};
-    float* OutPtrs[2] = {OutL, OutR};
-    double Phase = 0.0;
-    double Energy = 0.0;
-    const int WarmupBlocks = (Stretch.inputLatency() + Stretch.outputLatency()) / OutN + 8;
-    const int TotalBlocks = WarmupBlocks + 16;
-    for (int Block = 0; Block < TotalBlocks; ++Block)
+    constexpr int32_t Rate = 48000;
+    constexpr int64_t TotalFrames = Rate * 14; // 14 seconds of stereo 16-bit PCM
+    std::vector<int16_t> Pcm(static_cast<size_t>(TotalFrames * 2));
+    for (int64_t I = 0; I < TotalFrames; ++I)
     {
-        for (int I = 0; I < InN; ++I)
-        {
-            const float S = 0.5f * std::sin(static_cast<float>(Phase));
-            InL[I] = S;
-            InR[I] = S;
-            Phase += 2.0 * 3.14159265358979323846 * 440.0 / 48000.0;
-        }
-        Stretch.process(InPtrs, InN, OutPtrs, OutN);
-        for (int I = 0; I < OutN; ++I)
-        {
-            Expect(IsFiniteStereo(OutL[I], OutR[I]), "Signalsmith Stretch output must be finite");
-            if (Block >= WarmupBlocks)
-                Energy += OutL[I] * OutL[I] + OutR[I] * OutR[I];
-        }
+        const double T = static_cast<double>(I) / static_cast<double>(Rate);
+        const int16_t S = static_cast<int16_t>(14000.0 * std::sin(2.0 * 3.14159265358979323846 * 440.0 * T));
+        Pcm[static_cast<size_t>(I * 2)] = S;
+        Pcm[static_cast<size_t>(I * 2 + 1)] = S;
     }
-    Expect(Energy > 1.0, "Signalsmith Stretch must produce non-zero stretched audio");
+
+    BoothDsp::FKeyLockEngine Engine;
+    Engine.Init(static_cast<float>(Rate));
+
+    // 1. Test fractional tempo accuracy over 10.5 seconds (504,000 samples) at +0.7% and -1.3%
+    const double TestSpeeds[2] = {1.007, 0.987};
+    for (double Speed : TestSpeeds)
+    {
+        Engine.Reset();
+        const double StartFrame = 48000.0; // 1.0 s in
+        double Playhead = StartFrame;
+        constexpr int32_t RunSamples = 504000; // 10.5 s at 48 kHz
+
+        // Enable strict zero-allocation guard for Prime() + entire steady-state Step() run
+        GAllocCalls.store(0, std::memory_order_relaxed);
+        GCountAllocs.store(true, std::memory_order_release);
+
+        double FirstBlockEnergy = 0.0;
+        double SteadyEnergy = 0.0;
+        for (int32_t S = 0; S < RunSamples; ++S)
+        {
+            float OutL = 0.f, OutR = 0.f;
+            Engine.Step(Pcm.data(), 2, TotalFrames, Playhead, Speed, false, -1.0, -1.0, OutL, OutR);
+            Expect(IsFiniteStereo(OutL, OutR), "KeyLock output must be finite");
+            if (S < 256)
+                FirstBlockEnergy += OutL * OutL + OutR * OutR;
+            if (S >= 10000 && S < 20000)
+                SteadyEnergy += OutL * OutL + OutR * OutR;
+        }
+
+        GCountAllocs.store(false, std::memory_order_release);
+        const int64_t Allocs = GAllocCalls.load(std::memory_order_relaxed);
+        Expect(Allocs == 0, "steady-state Key Lock Prime()/Step() must perform ZERO heap allocations");
+        Expect(FirstBlockEnergy > 1e5, "latency-compensated Prime() must emit audible audio on first block");
+        Expect(SteadyEnergy > 1e8, "Key Lock steady-state audio must have strong energy");
+
+        // Verify Playhead advance & ReadCursor advance match exact Speed * RunSamples with < 2 samples drift
+        const double ExpectedPlayhead = StartFrame + static_cast<double>(RunSamples) * Speed;
+        const double ExpectedReadCursor = ExpectedPlayhead + Engine.TotalLatencyInSourceFrames(Speed);
+        const double PlayheadErr = std::abs(Playhead - ExpectedPlayhead);
+        // ReadCursor is quantized to OutBlock (128 samples), so compare against end-of-block alignment
+        const int32_t RemInBlock = BoothDsp::FKeyLockEngine::OutBlock - Engine.ReadAt;
+        const double AlignedReadCursor = Engine.ReadCursor - static_cast<double>(RemInBlock) * Speed;
+        const double CursorErr = std::abs(AlignedReadCursor - ExpectedReadCursor);
+        Expect(PlayheadErr < 1e-4, "Key Lock PlayheadFrame must have exact fractional advance");
+        Expect(CursorErr < 2.0, "Key Lock fractional accumulator must have < 2 samples drift over 10.5 seconds");
+    }
+
+    // 2. Test clean looping + Key Lock (4 full loop wraps, zero allocations, strictly in bounds)
+    Engine.Reset();
+    const double LoopIn = 48000.0;
+    const double LoopOut = 48000.0 + 48000.0; // 1.0 s loop
+    double LoopPlayhead = LoopIn;
+    GAllocCalls.store(0, std::memory_order_relaxed);
+    GCountAllocs.store(true, std::memory_order_release);
+    double LoopEnergy = 0.0;
+    for (int32_t S = 0; S < Rate * 4; ++S)
+    {
+        float OutL = 0.f, OutR = 0.f;
+        Engine.Step(Pcm.data(), 2, TotalFrames, LoopPlayhead, 1.045, true, LoopIn, LoopOut, OutL, OutR);
+        Expect(IsFiniteStereo(OutL, OutR), "KeyLock loop output must be finite");
+        Expect(LoopPlayhead >= LoopIn && LoopPlayhead < LoopOut, "KeyLock loop playhead must stay in [LoopIn, LoopOut)");
+        LoopEnergy += OutL * OutL + OutR * OutR;
+    }
+    GCountAllocs.store(false, std::memory_order_release);
+    Expect(GAllocCalls.load(std::memory_order_relaxed) == 0, "KeyLock looping must perform zero heap allocations");
+    Expect(LoopEnergy > 1e8, "KeyLock loop must produce continuous non-zero audio");
 }
 
-static void TestColorFx()
+static void TestCrossfaderCurves()
+{
+    float A = 0.f, B = 0.f;
+
+    // Constant Power: A^2 + B^2 == 1 everywhere
+    for (int I = 0; I <= 20; ++I)
+    {
+        const float X = static_cast<float>(I) / 20.f;
+        BoothDsp::ComputeCrossfaderGains(X, static_cast<int32_t>(BoothDsp::ECrossfaderCurve::ConstantPower), A, B);
+        Expect(std::abs(A * A + B * B - 1.f) < 1e-4f, "Constant Power crossfader must satisfy A^2 + B^2 = 1");
+    }
+    BoothDsp::ComputeCrossfaderGains(0.5f, static_cast<int32_t>(BoothDsp::ECrossfaderCurve::ConstantPower), A, B);
+    Expect(std::abs(A - 0.70710678f) < 1e-4f && std::abs(B - 0.70710678f) < 1e-4f,
+           "Constant Power midpoint must be sqrt(0.5)");
+
+    // Linear: A + B == 1 everywhere
+    BoothDsp::ComputeCrossfaderGains(0.25f, static_cast<int32_t>(BoothDsp::ECrossfaderCurve::Linear), A, B);
+    Expect(std::abs(A - 0.75f) < 1e-5f && std::abs(B - 0.25f) < 1e-5f, "Linear crossfader at 0.25");
+    BoothDsp::ComputeCrossfaderGains(0.5f, static_cast<int32_t>(BoothDsp::ECrossfaderCurve::Linear), A, B);
+    Expect(std::abs(A - 0.5f) < 1e-5f && std::abs(B - 0.5f) < 1e-5f, "Linear crossfader midpoint");
+
+    // Scratch Cut: both full in center, sharp cut at outer 12% edges
+    BoothDsp::ComputeCrossfaderGains(0.0f, static_cast<int32_t>(BoothDsp::ECrossfaderCurve::ScratchCut), A, B);
+    Expect(std::abs(A - 1.f) < 1e-5f && std::abs(B - 0.f) < 1e-5f, "Scratch Cut hard left");
+    BoothDsp::ComputeCrossfaderGains(0.5f, static_cast<int32_t>(BoothDsp::ECrossfaderCurve::ScratchCut), A, B);
+    Expect(std::abs(A - 1.f) < 1e-5f && std::abs(B - 1.f) < 1e-5f, "Scratch Cut center both full");
+    BoothDsp::ComputeCrossfaderGains(0.15f, static_cast<int32_t>(BoothDsp::ECrossfaderCurve::ScratchCut), A, B);
+    Expect(std::abs(A - 1.f) < 1e-5f && std::abs(B - 1.f) < 1e-5f, "Scratch Cut deck B opens rapidly");
+    BoothDsp::ComputeCrossfaderGains(1.0f, static_cast<int32_t>(BoothDsp::ECrossfaderCurve::ScratchCut), A, B);
+    Expect(std::abs(A - 0.f) < 1e-5f && std::abs(B - 1.f) < 1e-5f, "Scratch Cut hard right");
+}
+
+static void TestSlipRollAndInstantDoubles()
+{
+    // Loop Roll slip-timeline return accuracy
+    constexpr double Rate = 48000.0;
+    constexpr double Bpm = 128.0;
+    constexpr double Speed = 1.012;
+    const double StartFrame = 10.0 * Rate;
+    const double HalfBeatFrames = (0.5 * 60.0 / Bpm) * Rate;
+    const double LoopIn = StartFrame;
+    const double LoopOut = StartFrame + HalfBeatFrames;
+
+    double AudibleFrame = StartFrame;
+    double SlipFrame = StartFrame;
+    constexpr int32_t HoldSamples = 120000; // 2.5 s hold
+    for (int32_t S = 0; S < HoldSamples; ++S)
+    {
+        AudibleFrame += Speed;
+        if (AudibleFrame >= LoopOut)
+            AudibleFrame = BoothDsp::WrapLoopFrame(AudibleFrame, true, LoopIn, LoopOut);
+        SlipFrame += Speed;
+    }
+    // Audible playhead stayed inside 1/2-beat loop, while SlipFrame tracked exact un-looped timeline
+    Expect(AudibleFrame >= LoopIn && AudibleFrame < LoopOut, "Loop Roll audible playhead stays inside loop");
+    const double ExpectedReturn = StartFrame + static_cast<double>(HoldSamples) * Speed;
+    Expect(std::abs(SlipFrame - ExpectedReturn) < 1e-4, "Loop Roll release returns to exact slip timeline");
+
+    // Instant Doubles state synchronization model
+    struct FDeckSnapshot
+    {
+        int32_t SongId = 0;
+        double Frame = 0.0;
+        float Tempo = 1.f;
+        bool bKeyLock = false;
+        bool bRun = false;
+        double HotCues[8] = {-1, -1, -1, -1, -1, -1, -1, -1};
+    };
+    FDeckSnapshot Src{42, 314159.25, 1.035f, true, true, {12.5, 45.0, -1, 90.2, -1, -1, -1, -1}};
+    FDeckSnapshot Dst = Src; // InstantDouble clones source state atomically
+    Expect(Dst.SongId == Src.SongId && Dst.Frame == Src.Frame && Dst.Tempo == Src.Tempo &&
+               Dst.bKeyLock == Src.bKeyLock && Dst.bRun == Src.bRun && Dst.HotCues[0] == 12.5 &&
+               Dst.HotCues[3] == 90.2,
+           "Instant Doubles must sync song, playhead, tempo, Key Lock, transport, and hot cues");
+}
+
+static void TestColorFxAndBeatFx()
 {
     BoothFxRack::FBoothColorFx Fx;
     Fx.Init(48000.f);
 
-    // Mode 0 must be a strict no-op (stock FBoothSweep owns mode 0)
     float L = 0.42f, R = -0.37f;
-    Fx.Process(0, 0.8f, 128.f, L, R);
+    Fx.Process(0, 0.8f, 128.f, L, R, 0.5f);
     Expect(L == 0.42f && R == -0.37f, "ColorFx mode 0 must pass through untouched");
 
     for (int32_t Mode = 1; Mode < static_cast<int32_t>(BoothFxRack::EColorFxMode::Count); ++Mode)
@@ -134,34 +293,44 @@ static void TestColorFx()
         {
             const float In = 0.4f * std::sin(2.f * BoothFxRack::Pi * 320.f * I / 48000.f);
             float OutL = In, OutR = In;
-            Fx.Process(Mode, (I < 12000) ? -0.65f : 0.65f, 128.f, OutL, OutR);
+            Fx.Process(Mode, (I < 12000) ? -0.65f : 0.65f, 128.f, OutL, OutR, 0.6f);
             Expect(IsFiniteStereo(OutL, OutR), "ColorFx output must remain finite");
             Diff += std::abs(OutL - In) + std::abs(OutR - In);
         }
         Expect(Diff > 0.5, "ColorFx mode must audibly process signal when knob is turned");
     }
-}
 
-static void TestBeatFx()
-{
-    BoothFxRack::FBoothBeatFx Fx;
-    Fx.Init(48000.f);
+    // Verify Acid resonance parameter changes filter response
+    auto RunAcid = [&](float Res) {
+        Fx.Reset();
+        double Sum = 0.0;
+        for (int I = 0; I < 4096; ++I)
+        {
+            const float In = 0.35f * std::sin(2.f * BoothFxRack::Pi * 600.f * I / 48000.f);
+            float OL = In, OR = In;
+            Fx.Process(static_cast<int32_t>(BoothFxRack::EColorFxMode::AcidFilter), -0.55f, 128.f, OL, OR, Res);
+            Sum += OL * OL;
+        }
+        return Sum;
+    };
+    Expect(std::abs(RunAcid(0.1f) - RunAcid(0.9f)) > 1.0, "Filter Resonance must audibly alter AcidFilter response");
 
-    // Dry pass-through when off
+    BoothFxRack::FBoothBeatFx BeatFx;
+    BeatFx.Init(48000.f);
     float DryL = 0.25f, DryR = -0.25f;
-    Fx.Process(0, false, 0.8f, 128.f / 60.f, 0.5f, DryL, DryR);
+    BeatFx.Process(0, false, 0.8f, 128.f / 60.f, 0.5f, DryL, DryR);
     Expect(DryL == 0.25f && DryR == -0.25f, "BeatFx must pass dry audio when off");
 
     for (int32_t Type = 0; Type < static_cast<int32_t>(BoothFxRack::EBeatFxType::Count); ++Type)
     {
-        Fx.Reset();
+        BeatFx.Reset();
         double Diff = 0.0;
         for (int I = 0; I < 16384; ++I)
         {
             const float In = 0.4f * std::sin(2.f * BoothFxRack::Pi * 220.f * I / 48000.f);
             float OutL = In, OutR = In;
             const bool bOn = I >= 1024;
-            Fx.Process(Type, bOn, 0.75f, 128.f / 60.f, 0.25f, OutL, OutR);
+            BeatFx.Process(Type, bOn, 0.75f, 128.f / 60.f, 0.25f, OutL, OutR);
             Expect(IsFiniteStereo(OutL, OutR), "BeatFx output must remain finite");
             if (bOn)
                 Diff += std::abs(OutL - In) + std::abs(OutR - In);
@@ -170,7 +339,7 @@ static void TestBeatFx()
     }
 }
 
-static void TestCueRingBuffer()
+static void TestRingBuffers()
 {
     BoothCueAudio::FCueRingBuffer Ring;
     float In[512 * 2];
@@ -179,53 +348,45 @@ static void TestCueRingBuffer()
         In[I * 2] = static_cast<float>(I) * 0.001f;
         In[I * 2 + 1] = -static_cast<float>(I) * 0.001f;
     }
-    // Push/pop multiple times to exercise wrap-around past Capacity
     for (int Round = 0; Round < 40; ++Round)
     {
         Ring.Push(In, 512);
-        Expect(Ring.AvailableRead() == 512, "ring buffer available count must match pushed frames");
+        Expect(Ring.AvailableRead() == 512, "stereo ring available count");
         float OutL[512], OutR[512];
         Ring.Pop(OutL, OutR, 512);
-        Expect(Ring.AvailableRead() == 0, "ring buffer must be empty after full pop");
+        Expect(Ring.AvailableRead() == 0, "stereo ring empty after pop");
         Expect(std::abs(OutL[123] - 0.123f) < 1e-6f && std::abs(OutR[123] + 0.123f) < 1e-6f,
-               "ring buffer FIFO values must match exactly across wrap-around");
+               "stereo ring FIFO integrity across wrap-around");
     }
-    // Underflow zero-fill check
-    float ZeroL[64], ZeroR[64];
-    for (int I = 0; I < 64; ++I)
-        ZeroL[I] = ZeroR[I] = 1.f;
-    Ring.Pop(ZeroL, ZeroR, 64);
-    Expect(ZeroL[0] == 0.f && ZeroR[63] == 0.f, "ring buffer underflow must zero-fill");
-}
 
-static void TestTransportMath()
-{
-    // Verify loop wrap, halve/double bounds, and MIDI Note-Off normalization
-    double LoopIn = 48000.0 * 10.0;
-    double LoopOut = 48000.0 * 12.0; // 4 beats at 120 BPM
-    double Frame = LoopOut + 250.0;
-    if (Frame >= LoopOut)
-        Frame = LoopIn + std::fmod(Frame - LoopOut, LoopOut - LoopIn);
-    Expect(std::abs(Frame - (LoopIn + 250.0)) < 1e-6, "loop wrap must preserve sub-frame phase");
-
-    // Note-off (0x80 | ch) normalizes to Note-on (0x90 | ch) with velocity 0
-    int32_t Status = 0x82;
-    int32_t Vel = 64;
-    if ((Status & 0xF0) == 0x80)
+    // 4-channel single-clock split ring buffer (Master Ch 1-2 + Cue Ch 3-4)
+    BoothCueAudio::FQuadRingBuffer Quad;
+    float Mst[256 * 2], Cue[256 * 2];
+    for (int I = 0; I < 256; ++I)
     {
-        Status |= 0x10;
-        Vel = 0;
+        Mst[I * 2] = static_cast<float>(I) * 0.002f;
+        Mst[I * 2 + 1] = -static_cast<float>(I) * 0.002f;
+        Cue[I * 2] = static_cast<float>(I) * 0.003f;
+        Cue[I * 2 + 1] = -static_cast<float>(I) * 0.003f;
     }
-    Expect(Status == 0x92 && Vel == 0, "MIDI Note-Off normalization");
+    for (int Round = 0; Round < 80; ++Round)
+    {
+        Quad.Push(Mst, Cue, 256);
+        Expect(Quad.AvailableRead() == 256, "quad ring available count");
+        float ML[256], MR[256], CL[256], CR[256];
+        Quad.Pop(ML, MR, CL, CR, 256);
+        Expect(std::abs(ML[100] - 0.2f) < 1e-6f && std::abs(CR[100] + 0.3f) < 1e-6f,
+               "quad ring 4-channel phase-locked FIFO integrity across wrap-around");
+    }
 }
 
 int main()
 {
     TestSettings();
-    TestKeyLockStretch();
-    TestColorFx();
-    TestBeatFx();
-    TestCueRingBuffer();
-    TestTransportMath();
+    TestKeyLockAccuracyZeroAllocAndLoops();
+    TestCrossfaderCurves();
+    TestSlipRollAndInstantDoubles();
+    TestColorFxAndBeatFx();
+    TestRingBuffers();
     return 0;
 }

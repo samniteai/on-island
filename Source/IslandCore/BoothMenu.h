@@ -138,8 +138,9 @@ private:
     FBoothVenues Arcade;
     FBoothSettingsUI SettingsUI;
     FBoothConsole ConsoleUI;
-    bool bCueKeyHeld = false;
-    int32 CueKeyDeck = 0;
+    bool bCueKeyHeld = false, bRollKeyHeld = false, bBendKeyHeld = false;
+    int32 CueKeyDeck = 0, RollKeyDeck = 0, BendKeyDeck = 0;
+    float RollKeyBeats = 0.5f;
     FName Next_; // the arcade menu, and the level to load when the club you picked is another one
     TWeakObjectPtr<class ABoothHud> Hud;
     bool bAsk = false;

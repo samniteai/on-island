@@ -89,6 +89,7 @@ void FBoothSettings::Apply(const UObject* World)
     {
         Deck->Mode = Data.MixMode;
         Deck->SetTempoRangeIndex(Data.TempoRangeIndex);
+        Deck->SetCrossfaderCurve(Data.CrossfaderCurve);
         Deck->SetCueMix(Data.CueMix);
         Deck->SetCueGain(Data.CueGain);
         Deck->SetSplitCue(Data.bSplitCue);
@@ -103,10 +104,8 @@ void FBoothSettings::Apply(const UObject* World)
                     Deck->bQuantize[D] = Data.bQuantizeDefault;
                 }
             }
-            const std::string& TargetUid =
-                Data.AudioOutputMode == 2 ? Data.MasterDeviceUid : Data.CueDeviceUid;
-            BoothCueAudio::Configure(Data.AudioOutputMode, TargetUid, Deck->Audio->SampleRateHz(),
-                                     Data.AudioBufferFrames);
+            BoothCueAudio::Configure(Data.AudioOutputMode, Data.MasterDeviceUid, Data.CueDeviceUid,
+                                     Deck->Audio->SampleRateHz(), Data.AudioBufferFrames);
         }
     }
     if (ABoothScreens* Screens = ABoothScreens::Get(World))
@@ -302,10 +301,26 @@ void FBoothSettingsUI::Draw(ABoothHud* Hud, float W, float H, float, FVector2D M
         for (int32 I = 0; I < 4; ++I)
             DrawButton(CX + 280 * U + I * 105 * U, Y, 95 * U, 36 * U, FString::Printf(TEXT("%d"), Bufs[I]),
                        Cfg.AudioBufferFrames == Bufs[I], 27, Bufs[I]);
-        Y += 54 * U;
-        Hud->Say(BoothCueAudio::IsRunning() ? TEXT("Status: CoreAudio Headphone Cue stream ACTIVE")
-                                            : TEXT("Status: Game Default output (Headphone Cue inactive)"),
-                 CX, Y, 14 * U, BoothCueAudio::IsRunning() ? SHex(0x52FF9A) : SHex(0x909AB2), false, 0.f);
+        Y += 50 * U;
+
+        Hud->Say(TEXT("Verify Output Routing:"), CX, Y + 18 * U, 15 * U, SHex(0xDCE2F2), false, 0.f);
+        const int32 ActiveTone = BoothCueAudio::ActiveTestTone();
+        DrawButton(CX + 280 * U, Y, 200 * U, 36 * U,
+                   ActiveTone == 1 ? TEXT("PLAYING MASTER...") : TEXT("TEST MASTER (440 Hz)"), ActiveTone == 1, 28, 1);
+        DrawButton(CX + 492 * U, Y, 200 * U, 36 * U,
+                   ActiveTone == 2 ? TEXT("PLAYING CUE...") : TEXT("TEST CUE (660 Hz)"), ActiveTone == 2, 28, 2);
+        Y += 48 * U;
+
+        const FString StatusMsg =
+            BoothCueAudio::IsSplitMode()
+                ? TEXT("Status: 4-Ch Single-Clock USB Split ACTIVE (Ch 1-2 Master / Ch 3-4 Cue)")
+            : BoothCueAudio::IsRunning()
+                ? (BoothCueAudio::IsMasterRoutedExternally()
+                       ? TEXT("Status: Dual Output ACTIVE (Custom CoreAudio Master + Headphone Cue)")
+                       : TEXT("Status: Dual Output ACTIVE (System Default Master + CoreAudio Headphone Cue)"))
+                : TEXT("Status: Game Default output (Headphone Cue inactive)");
+        Hud->Say(StatusMsg, CX, Y, 13.5f * U, BoothCueAudio::IsRunning() ? SHex(0x52FF9A) : SHex(0x909AB2), false,
+                 0.f);
     }
     else if (Tab == 2)
     {
@@ -500,6 +515,12 @@ bool FBoothSettingsUI::HandleMouseDown(const UObject* World, FVector2D Mouse)
             Cfg.AudioBufferFrames = H.Arg;
             FBoothSettings::Get().Save();
             FBoothSettings::Get().Apply(World);
+            return true;
+        case 28:
+            if (H.Arg == 2 && !BoothCueAudio::IsRunning())
+                ABoothHud::Tell(TEXT("Enable Dual Output or 4-Ch Split to test Headphone Cue."), 3.f);
+            else
+                BoothCueAudio::TriggerTestTone(BoothCueAudio::ActiveTestTone() == H.Arg ? 0 : H.Arg);
             return true;
         case 30:
             Cfg.bKeyLockDefault = !Cfg.bKeyLockDefault;

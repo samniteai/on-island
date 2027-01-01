@@ -788,6 +788,9 @@ void ABoothHud::Decks(float W, float H, float U)
     const ABoothScreens* S = ABoothScreens::Get(this);
     if (!D || !S || D->Mode != 1)
         return;
+    if (const ABoothPlayer* P = Cast<ABoothPlayer>(UGameplayStatics::GetPlayerPawn(this, 0));
+        P && P->IsBentIn() && !(List && List->IsOpen()))
+        return; // Console Mode renders its own beat-aligned stacked waveform bridge directly above the decks
     U *= FBoothMenu::TopSize;
     const float Bw = 900 * U, Bh = 92 * U, X = (W - Bw) / 2, Y = 26 * U;
     const FLinearColor Ink(1, .985f, .95f);

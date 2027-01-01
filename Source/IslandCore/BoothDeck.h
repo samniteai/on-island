@@ -359,9 +359,16 @@ public:
     float LoopBeats[UBoothAudio::Decks] = {4.f, 4.f};
     float BeatjumpBeats[UBoothAudio::Decks] = {4.f, 4.f};
     int32 TempoRangeIndex = 0;
+    int32 CrossfaderCurve = 0; // 0: Constant Power, 1: Linear, 2: Scratch Cut (Manual Mix only)
     int32 ActiveDeck = 0;
+    int32 HoldBendDir[UBoothAudio::Decks] = {};
     float GetCrossAt() const { return CrossAt; }
+    bool NearBooth() const;
     double SnapToBeat(int32 D, double Sec) const;
+    void InstantDouble(int32 DestDeck);
+    void SetCrossfaderCurve(int32 Curve);
+    void SetColorResonance(int32 D, float Res);
+    void SetPitchBendHold(int32 D, int32 Dir);
     void TriggerHotCue(int32 D, int32 Slot);
     void ClearHotCue(int32 D, int32 Slot);
     void AutoLoop(int32 D, float Beats);

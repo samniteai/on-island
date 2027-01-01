@@ -1090,14 +1090,29 @@ static int32 RollPadButton(const FKey& K)
 
 bool FBoothMenu::HandleKeyUpEvent(FSlateApplication&, const FKeyEvent& E)
 {
-    if (bCueKeyHeld && E.GetKey() == EKeys::C && Hud.IsValid())
+    const FKey K = E.GetKey();
+    if (bCueKeyHeld && K == EKeys::C && Hud.IsValid())
     {
         bCueKeyHeld = false;
         if (ABoothDeck* D = ABoothDeck::Get(Hud.Get()))
             D->Cue(CueKeyDeck, false);
         return true;
     }
-    const int32 J = RollPadButton(E.GetKey());
+    if (bRollKeyHeld && K == EKeys::R && Hud.IsValid())
+    {
+        bRollKeyHeld = false;
+        if (ABoothDeck* D = ABoothDeck::Get(Hud.Get()))
+            D->LoopRoll(RollKeyDeck, RollKeyBeats, false);
+        return true;
+    }
+    if (bBendKeyHeld && (K == EKeys::Comma || K == EKeys::Period) && Hud.IsValid())
+    {
+        bBendKeyHeld = false;
+        if (ABoothDeck* D = ABoothDeck::Get(Hud.Get()))
+            D->SetPitchBendHold(BendKeyDeck, 0);
+        return true;
+    }
+    const int32 J = RollPadButton(K);
     if (J >= 6 && Hud.IsValid())
         if (ABoothDeck* D = ABoothDeck::Get(Hud.Get()))
             D->Roll.KeyUp(J);
@@ -1244,13 +1259,24 @@ bool FBoothMenu::HandleKeyDownEvent(FSlateApplication&, const FKeyEvent& E)
         if (bManual && K == EKeys::F && !E.IsRepeat())
         {
             if (Player)
+            {
+                if (Player->IsBentIn())
+                {
+                    ConsoleUI.ReleaseAllHolds(Hud.Get());
+                    Since = 0.f;
+                }
                 Player->ToggleBentIn();
+            }
             return true;
         }
         if (bBent && K == EKeys::Escape && !E.IsRepeat())
         {
             if (Player)
+            {
+                ConsoleUI.ReleaseAllHolds(Hud.Get());
+                Since = 0.f;
                 Player->SetBentIn(false);
+            }
             return true;
         }
 
@@ -1261,6 +1287,16 @@ bool FBoothMenu::HandleKeyDownEvent(FSlateApplication&, const FKeyEvent& E)
             const bool bShift = E.IsShiftDown();
             if (!E.IsRepeat())
             {
+                if (bBent && (K == EKeys::Slash || (K == EKeys::H && bShift)))
+                {
+                    ConsoleUI.ToggleHelp();
+                    return true;
+                }
+                if (bBent && K == EKeys::D)
+                {
+                    Deck->InstantDouble(D);
+                    return true;
+                }
                 if (bBent && K == EKeys::Q)
                 {
                     Deck->ActiveDeck = 1 - D;
@@ -1279,6 +1315,21 @@ bool FBoothMenu::HandleKeyDownEvent(FSlateApplication&, const FKeyEvent& E)
                     Deck->Cue(D, true);
                     bCueKeyHeld = true;
                     CueKeyDeck = D;
+                    return true;
+                }
+                if (K == EKeys::R)
+                {
+                    RollKeyBeats = FMath::Clamp(Deck->LoopBeats[D], 0.125f, 4.f);
+                    Deck->LoopRoll(D, RollKeyBeats, true);
+                    bRollKeyHeld = true;
+                    RollKeyDeck = D;
+                    return true;
+                }
+                if (K == EKeys::Comma || K == EKeys::Period)
+                {
+                    Deck->SetPitchBendHold(D, K == EKeys::Comma ? -1 : 1);
+                    bBendKeyHeld = true;
+                    BendKeyDeck = D;
                     return true;
                 }
                 if (K == EKeys::Y)
@@ -1384,17 +1435,9 @@ bool FBoothMenu::HandleKeyDownEvent(FSlateApplication&, const FKeyEvent& E)
                     }
                 }
             }
-            // Repeat-friendly nudge & Color FX sweep
-            if (K == EKeys::Comma)
-            {
-                Deck->Jog(D, -0.04f, false);
+            // Repeat-friendly Color FX sweep (Comma/Period handled as true hold-and-release Pitch Bend above)
+            if (K == EKeys::Comma || K == EKeys::Period)
                 return true;
-            }
-            if (K == EKeys::Period)
-            {
-                Deck->Jog(D, 0.04f, false);
-                return true;
-            }
             if (K == EKeys::Hyphen)
             {
                 const float Cur = Deck->Audio->Deck[D].Color.load() * 0.5f + 0.5f;
@@ -1750,7 +1793,7 @@ bool FBoothMenu::HandleMouseMoveEvent(FSlateApplication&, const FPointerEvent& E
     {
         PointerFrame = MAX_uint64;
         TGuardValue<const FPointerEvent*> Event(PointerEvent, &E);
-        ConsoleUI.HandleMouseMove(Hud.Get(), Mouse());
+        ConsoleUI.HandleMouseMove(Hud.Get(), Mouse(), E.IsShiftDown());
         return false;
     }
     if (Drag && Mine())
@@ -2035,7 +2078,7 @@ bool FBoothMenu::HandleMouseWheelOrGestureEvent(FSlateApplication&, const FPoint
     {
         PointerFrame = MAX_uint64;
         TGuardValue<const FPointerEvent*> Event(PointerEvent, &W);
-        if (ConsoleUI.HandleWheel(Hud.Get(), Mouse(), D))
+        if (ConsoleUI.HandleWheel(Hud.Get(), Mouse(), D, W.IsShiftDown()))
             return true;
     }
     if (Mine() && bAsk)
@@ -3275,7 +3318,16 @@ void FBoothMenu::DrawOverlay(float W, float H, float Dt)
         return;
     const ABoothPlayer* Player = Cast<ABoothPlayer>(UGameplayStatics::GetPlayerPawn(P, 0));
     const float BendAlpha = Player ? Player->GetBendAlpha() : 0.f;
+    const bool bWasVisible = ConsoleUI.bVisible;
     ConsoleUI.bVisible = Player && Player->IsBentIn() && !Starting() && !bOpen && !bAsk && !SettingsUI.bOpen;
+    if (bWasVisible && !ConsoleUI.bVisible)
+    {
+        ConsoleUI.ReleaseAllHolds(P);
+        if (!bOpen && !bAsk && !SettingsUI.bOpen)
+            Since = 0.f;
+    }
+    if (!bOpen && ConsoleUI.PendingLoadDeck >= 0)
+        ConsoleUI.PendingLoadDeck = -1;
     if (BendAlpha > 0.02f && !Starting() && !bOpen && !bAsk && !SettingsUI.bOpen)
         ConsoleUI.Draw(P, W, H, BendAlpha, Mouse());
     if (SettingsUI.bOpen)

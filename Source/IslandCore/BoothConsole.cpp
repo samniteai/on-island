@@ -1,7 +1,9 @@
 #include "BoothConsole.h"
 #include "BoothDeck.h"
+#include "BoothDspCore.h"
 #include "BoothFxRack.h"
 #include "BoothMenu.h"
+#include "BoothMix.h"
 #include "BoothScreens.h"
 #include "BoothSettings.h"
 #include "BoothShots.h"
@@ -19,7 +21,6 @@ namespace
         return FLinearColor(Ch(C >> 16), Ch(C >> 8), Ch(C), A);
     }
 
-    // Action IDs for interactive console controls
     enum EConsoleAct : int32
     {
         Act_Play = 1,
@@ -43,15 +44,18 @@ namespace
         Act_Quantize,
         Act_Pfl,
         Act_LoadTrack,
+        Act_InstantDouble,
         Act_KillLow,
         Act_KillMid,
         Act_KillHigh,
         Act_ColorMode,
         Act_SplitCue,
+        Act_CrossCurve,
         Act_BeatFxToggle,
         Act_BeatFxType,
         Act_BeatFxTarget,
         Act_BeatFxDiv,
+        Act_ToggleHelp,
         // Continuous controls
         Act_TempoFader = 100,
         Act_Trim,
@@ -59,6 +63,7 @@ namespace
         Act_Mid,
         Act_Low,
         Act_ColorKnob,
+        Act_ColorRes,
         Act_ChannelFader,
         Act_Crossfader,
         Act_MasterKnob,
@@ -80,17 +85,24 @@ namespace
         return FMath::Clamp(Color * 0.5f + 0.5f, 0.f, 1.f);
     }
 
+    static FString GainToDb(float Gain)
+    {
+        if (Gain <= 0.001f)
+            return TEXT("-∞ dB");
+        const float Db = 20.f * FMath::LogX(10.f, Gain);
+        return FString::Printf(TEXT("%+.1f dB"), Db);
+    }
+
     static void DrawKnobVisual(ABoothHud* Hud, FVector2D Center, float Radius, float Norm, const FString& Label,
-                               FLinearColor Accent, bool bHover, float U, float Alpha)
+                               FLinearColor Accent, bool bHover, bool bActive, float U, float Alpha)
     {
         Hud->Box(Center.X - Radius, Center.Y - Radius, Radius * 2.f, Radius * 2.f,
-                 CHex(bHover ? 0x262E44 : 0x171B26, 0.96f * Alpha), Radius);
+                 CHex(bActive ? 0x324066 : (bHover ? 0x262E44 : 0x171B26), 0.96f * Alpha), Radius);
         const float Inner = Radius * 0.78f;
         Hud->Box(Center.X - Inner, Center.Y - Inner, Inner * 2.f, Inner * 2.f, CHex(0x0D1018, 0.98f * Alpha), Inner);
-        // Indicator line from center to rim (-135 deg to +135 deg)
         const float AngleDeg = FMath::Lerp(-135.f, 135.f, FMath::Clamp(Norm, 0.f, 1.f));
         const float Rad = FMath::DegreesToRadians(AngleDeg);
-        const FVector2D Tip = Center + FVector2D(FMath::Sin(Rad), -FMath::Cos(Rad)) * (Radius * 0.82f);
+        const FVector2D Tip = Center + FVector2D(FMath::Sin(Rad), -FMath::Cos(Rad)) * (Radius * 0.84f);
         if (UCanvas* C = Hud->Paper())
         {
             FCanvasLineItem Line(Center, Tip);
@@ -99,7 +111,7 @@ namespace
             C->DrawItem(Line);
         }
         if (!Label.IsEmpty())
-            Hud->Say(Label, Center.X, Center.Y + Radius + 10 * U, 10.5f * U, CHex(0xA4AEC6, Alpha), false, 0.5f);
+            Hud->Say(Label, Center.X, Center.Y + Radius + 9 * U, 10.f * U, CHex(0xA4AEC6, Alpha), false, 0.5f);
     }
 
     static void DrawMeterBar(ABoothHud* Hud, float X, float Y, float W, float H, float Level, float Alpha)
@@ -117,6 +129,83 @@ namespace
     }
 }
 
+FString FBoothConsole::FormatReadout(const ABoothDeck* Deck, const FControlHit& C) const
+{
+    if (!Deck || !Deck->Audio)
+        return FString();
+    const FBoothVoice& V = Deck->Audio->Deck[C.Deck & 1];
+    switch (C.Action)
+    {
+    case Act_TempoFader:
+    {
+        const float Pct = (V.Tempo.load() - 1.f) * 100.f;
+        const float Bpm = Deck->On[C.Deck] ? Deck->On[C.Deck]->Bpm * V.Tempo.load() : 0.f;
+        return Bpm > 0.f ? FString::Printf(TEXT("DECK %d TEMPO: %+.2f%% (%.1f BPM)"), C.Deck + 1, Pct, Bpm)
+                         : FString::Printf(TEXT("DECK %d TEMPO: %+.2f%%"), C.Deck + 1, Pct);
+    }
+    case Act_Trim:
+        return FString::Printf(TEXT("CH %d TRIM: %s"), C.Deck + 1, *GainToDb(V.Trim.load()));
+    case Act_High:
+        return FString::Printf(TEXT("CH %d HIGH: %s"), C.Deck + 1,
+                               V.bKillHigh.load() ? TEXT("KILL (-∞ dB)") : *GainToDb(V.High.load()));
+    case Act_Mid:
+        return FString::Printf(TEXT("CH %d MID: %s"), C.Deck + 1,
+                               V.bKillMid.load() ? TEXT("KILL (-∞ dB)") : *GainToDb(V.Mid.load()));
+    case Act_Low:
+        return FString::Printf(TEXT("CH %d LOW: %s"), C.Deck + 1,
+                               V.bKillLow.load() ? TEXT("KILL (-∞ dB)") : *GainToDb(V.Low.load()));
+    case Act_ColorKnob:
+    {
+        const float Col = V.Color.load();
+        const int32 Mode = V.ColorFxMode.load();
+        if (Mode == 0)
+        {
+            if (FMath::Abs(Col) < 0.005f)
+                return FString::Printf(TEXT("CH %d FILTER: BYPASS"), C.Deck + 1);
+            if (Col < 0.f)
+                return FString::Printf(TEXT("CH %d LPF: %.0f Hz"), C.Deck + 1, FBoothSweep::LowHz(Col));
+            return FString::Printf(TEXT("CH %d HPF: %.0f Hz"), C.Deck + 1, FBoothSweep::HighHz(Col));
+        }
+        return FString::Printf(TEXT("CH %d %s: %+.0f%%"), C.Deck + 1,
+                               UTF8_TO_TCHAR(BoothFxRack::ColorFxName(Mode)), Col * 100.f);
+    }
+    case Act_ColorRes:
+        return FString::Printf(TEXT("CH %d RESONANCE: %d%%"), C.Deck + 1,
+                               FMath::RoundToInt(V.ColorRes.load() * 100.f));
+    case Act_ChannelFader:
+        return FString::Printf(TEXT("CH %d FADER: %d%%"), C.Deck + 1, FMath::RoundToInt(V.Fader.load() * 100.f));
+    case Act_Crossfader:
+    {
+        const float X = Deck->GetCrossAt();
+        if (FMath::Abs(X - 0.5f) < 0.02f)
+            return FString::Printf(TEXT("CROSSFADER: CENTER (%s)"),
+                                   UTF8_TO_TCHAR(BoothDsp::CrossfaderCurveLabel(Deck->CrossfaderCurve)));
+        return FString::Printf(TEXT("CROSSFADER: A %d%% / B %d%% (%s)"), FMath::RoundToInt((1.f - X) * 100.f),
+                               FMath::RoundToInt(X * 100.f),
+                               UTF8_TO_TCHAR(BoothDsp::CrossfaderCurveLabel(Deck->CrossfaderCurve)));
+    }
+    case Act_MasterKnob:
+        return FString::Printf(TEXT("MASTER LEVEL: %d%%"), FMath::RoundToInt(Deck->Audio->Master.load() * 100.f));
+    case Act_CueMix:
+        return FString::Printf(TEXT("CUE / MASTER MIX: %d%% CUE / %d%% MST"),
+                               FMath::RoundToInt((1.f - Deck->Audio->CueMix.load()) * 100.f),
+                               FMath::RoundToInt(Deck->Audio->CueMix.load() * 100.f));
+    case Act_CueGain:
+        return FString::Printf(TEXT("HEADPHONE GAIN: %d%%"), FMath::RoundToInt(Deck->Audio->CueGain.load() * 100.f));
+    case Act_BeatFxDepth:
+        return FString::Printf(TEXT("BEAT FX %s: %d%% (%s BEAT)"),
+                               UTF8_TO_TCHAR(BoothFxRack::BeatFxName(Deck->Audio->BeatFxType.load())),
+                               FMath::RoundToInt(Deck->Audio->BeatFxDepth.load() * 100.f),
+                               UTF8_TO_TCHAR(BoothFxRack::BeatDivisionLabel(Deck->Audio->BeatFxDivIdx.load())));
+    case Act_JogPlatter:
+        return bDragging ? (bHoldJogTop ? FString::Printf(TEXT("DECK %d JOG: SCRATCH (PLATTER)"), C.Deck + 1)
+                                        : FString::Printf(TEXT("DECK %d JOG: PITCH NUDGE (RIM)"), C.Deck + 1))
+                         : FString::Printf(TEXT("DECK %d JOG: Center=Scratch  |  Outer Rim=Pitch Nudge"), C.Deck + 1);
+    default:
+        return FString();
+    }
+}
+
 void FBoothConsole::Draw(ABoothHud* Hud, float W, float H, float Alpha, FVector2D Mouse)
 {
     if (!bVisible || Alpha < 0.02f || !Hud || !Hud->Paper())
@@ -130,12 +219,12 @@ void FBoothConsole::Draw(ABoothHud* Hud, float W, float H, float Alpha, FVector2
     const float DeckW = 470 * U;
     const float MixerW = 540 * U;
     const float TotalW = DeckW * 2.f + MixerW + 24 * U;
-    const float ConsoleH = 540 * U;
+    const float ConsoleH = 544 * U;
     const float X0 = (W - TotalW) * 0.5f;
-    const float Y0 = H - ConsoleH - 22 * U;
+    const float Y0 = H - ConsoleH - 20 * U;
 
     auto AddBtn = [&](float BX, float BY, float BW, float BH, const FString& Text, bool bLit, FLinearColor LitCol,
-                      int32 Act, int32 D = 0, int32 Arg = 0, float FontPx = 11.5f) {
+                      int32 Act, int32 D = 0, int32 Arg = 0, float FontPx = 11.f) {
         const FBox2D Box(FVector2D(BX, BY), FVector2D(BX + BW, BY + BH));
         const bool bOver = Box.IsInside(Mouse);
         FLinearColor Fill = bLit ? LitCol : (bOver ? CHex(0x2A3248) : CHex(0x181C28));
@@ -149,15 +238,64 @@ void FBoothConsole::Draw(ABoothHud* Hud, float W, float H, float Alpha, FVector2
     auto AddKnob = [&](FVector2D Center, float Radius, float Norm, float Def, const FString& Label, FLinearColor Accent,
                        int32 Act, int32 D = 0) {
         const FBox2D Box(Center - FVector2D(Radius, Radius), Center + FVector2D(Radius, Radius));
-        DrawKnobVisual(Hud, Center, Radius, Norm, Label, Accent, Box.IsInside(Mouse), U, Alpha);
+        const bool bAct = bDragging && ActiveDrag.Action == Act && ActiveDrag.Deck == D;
+        DrawKnobVisual(Hud, Center, Radius, Norm, Label, Accent, Box.IsInside(Mouse), bAct, U, Alpha);
         Controls.Add({Box, EControlKind::Knob, Act, D, 0, Norm, Def});
     };
 
-    // Hint bar above the console
-    Hud->Box(X0, Y0 - 30 * U, TotalW, 24 * U, CHex(0x080A12, 0.80f * Alpha), 5 * U);
-    Hud->Say(
-        TEXT("CONSOLE MODE   |   Click/Drag/Scroll controls   |   Double-click knob/fader to reset   |   Shift/Right-click Hot Cue to clear   |   F / ESC to stand up"),
-        X0 + TotalW * 0.5f, Y0 - 18 * U, 11.5f * U, CHex(0xA6B4CE, Alpha), false, 0.5f);
+    // ---- Stacked Beat-Aligned Live Scrolling Waveforms Bridge directly above the console
+    const float WaveH = 122 * U;
+    const float WaveY = Y0 - WaveH - 36 * U;
+    Hud->Box(X0 - 2 * U, WaveY - 2 * U, TotalW + 4 * U, WaveH + 4 * U, CHex(0x222A3E, 0.85f * Alpha), 8 * U);
+    Hud->Box(X0, WaveY, TotalW, WaveH, CHex(0x090C14, 0.92f * Alpha), 6 * U);
+    if (const ABoothScreens* Sc = ABoothScreens::Get(Hud))
+    {
+        const float StripX = X0 + 136 * U;
+        const float StripW = TotalW - 272 * U;
+        const float OneH = 50 * U;
+        for (int32 D = 0; D < 2; ++D)
+        {
+            const float SY = WaveY + 8 * U + D * (OneH + 6 * U);
+            const FBoothVoice& V = Deck->Audio->Deck[D];
+            Hud->Say(FString::Printf(TEXT("DECK %d"), D + 1), X0 + 14 * U, SY + 15 * U, 12.f * U,
+                     D == Deck->ActiveDeck ? CHex(0x52FF9A, Alpha) : CHex(0x98A4BE, Alpha), true, 0.f);
+            const float Bpm = Deck->On[D] ? Deck->On[D]->Bpm * V.Tempo.load() : 0.f;
+            Hud->Say(Bpm > 0.f ? FString::Printf(TEXT("%.1f BPM"), Bpm) : TEXT("--.-"), X0 + 14 * U, SY + 34 * U,
+                     11.5f * U, CHex(0xFFD048, Alpha), false, 0.f);
+            Sc->Strip(Hud->Paper()->Canvas, D, StripX, SY, StripW, OneH, U);
+            // Status badges on right edge of waveform strip
+            const FString Key = Deck->On[D] ? Deck->On[D]->Key : TEXT("");
+            const FString RightLine = FString::Printf(TEXT("%s %s%s"), *Key, V.bKeyLock.load() ? TEXT("MT ") : TEXT(""),
+                                                      V.bLoopActive.load() ? TEXT("LOOP") : TEXT(""));
+            Hud->Say(RightLine, X0 + TotalW - 14 * U, SY + 16 * U, 11.5f * U, CHex(0xDCE4F8, Alpha), true, 1.f);
+            const double Rem = Deck->On[D] ? FMath::Max(0.0, Deck->On[D]->Seconds - Deck->Heard(D)) : 0.0;
+            Hud->Say(FString::Printf(TEXT("-%02d:%02d"), int32(Rem) / 60, int32(Rem) % 60), X0 + TotalW - 14 * U,
+                     SY + 35 * U, 11.f * U, CHex(0x909AB2, Alpha), false, 1.f);
+        }
+        // Beat Phase-Match Indicator Bar between the two stacked waveforms
+        if (Deck->On[0] && Deck->On[1])
+        {
+            const float B0 = FMath::Frac(Deck->On[0]->At(Deck->Heard(0)).Beat);
+            const float B1 = FMath::Frac(Deck->On[1]->At(Deck->Heard(1)).Beat);
+            float PhaseErr = B1 - B0;
+            if (PhaseErr > 0.5f)
+                PhaseErr -= 1.f;
+            if (PhaseErr < -0.5f)
+                PhaseErr += 1.f;
+            const float MidX = StripX + StripW * 0.5f;
+            const float BarY = WaveY + 8 * U + OneH + 1.5f * U;
+            const float MeterHalf = 80 * U;
+            const bool bLocked = FMath::Abs(PhaseErr) < 0.04f;
+            Hud->Box(MidX - MeterHalf, BarY, MeterHalf * 2.f, 3 * U, CHex(0x1E2538, Alpha), 1.f);
+            Hud->Box(MidX + PhaseErr * 2.f * MeterHalf - 6 * U, BarY - 1 * U, 12 * U, 5 * U,
+                     bLocked ? CHex(0x2EE676, Alpha) : CHex(0xFF9F1C, Alpha), 2.f);
+        }
+    }
+
+    // ---- Hint & Live Parameter Readout Bar above the console
+    Hud->Box(X0, Y0 - 30 * U, TotalW - 116 * U, 24 * U, CHex(0x080A12, 0.85f * Alpha), 5 * U);
+    AddBtn(X0 + TotalW - 110 * U, Y0 - 30 * U, 110 * U, 24 * U, bShowHelp ? TEXT("? HIDE KEYS") : TEXT("? SHORTCUTS"),
+           bShowHelp, CHex(0x3C9EFF), Act_ToggleHelp, 0, 0, 10.5f);
 
     // ---- Draw Left CDJ (Deck 0) and Right CDJ (Deck 1)
     for (int32 D = 0; D < 2; ++D)
@@ -167,67 +305,74 @@ void FBoothConsole::Draw(ABoothHud* Hud, float W, float H, float Alpha, FVector2
         const bool bPlaying = V.bRun.load();
         const bool bFocused = Deck->ActiveDeck == D;
 
-        // Deck chassis
         Hud->Box(DX - 2 * U, Y0 - 2 * U, DeckW + 4 * U, ConsoleH + 4 * U,
                  bFocused ? CHex(0x2F78FF, 0.85f * Alpha) : CHex(0x202636, 0.75f * Alpha), 10 * U);
-        Hud->Box(DX, Y0, DeckW, ConsoleH, CHex(0x0E111A, 0.94f * Alpha), 8 * U);
+        Hud->Box(DX, Y0, DeckW, ConsoleH, CHex(0x0E111A, 0.95f * Alpha), 8 * U);
 
-        // Top deck header bar
+        // Top deck header bar + Instant Doubles + Load Track
         const FString Title = Deck->On[D] ? Deck->On[D]->Title : TEXT("No Track Loaded");
         const float LiveBpm = Deck->On[D] ? Deck->On[D]->Bpm * V.Tempo.load() : 0.f;
-        Hud->Say(FString::Printf(TEXT("DECK %d  %s"), D + 1, *Hud->Fit(Title, 13 * U, 240 * U, true)), DX + 14 * U,
-                 Y0 + 18 * U, 13 * U, CHex(0xF2F6FF, Alpha), true, 0.f);
-        Hud->Say(LiveBpm > 0.f ? FString::Printf(TEXT("%.1f BPM"), LiveBpm) : TEXT("---.- BPM"), DX + DeckW - 96 * U,
+        Hud->Say(FString::Printf(TEXT("D%d  %s"), D + 1, *Hud->Fit(Title, 12.5f * U, 200 * U, true)), DX + 14 * U,
+                 Y0 + 18 * U, 12.5f * U, CHex(0xF2F6FF, Alpha), true, 0.f);
+        Hud->Say(LiveBpm > 0.f ? FString::Printf(TEXT("%.1f"), LiveBpm) : TEXT("---.-"), DX + DeckW - 156 * U,
                  Y0 + 18 * U, 12.5f * U, CHex(0xFFD048, Alpha), true, 1.f);
-        AddBtn(DX + DeckW - 86 * U, Y0 + 6 * U, 74 * U, 24 * U, TEXT("LOAD"), false, CHex(0x3B82F6), Act_LoadTrack, D,
-               0, 11.f);
+        AddBtn(DX + DeckW - 148 * U, Y0 + 6 * U, 64 * U, 24 * U, TEXT("DOUBLE"), false, CHex(0xD946EF),
+               Act_InstantDouble, D, 0, 10.f);
+        AddBtn(DX + DeckW - 78 * U, Y0 + 6 * U, 66 * U, 24 * U, TEXT("LOAD"), false, CHex(0x3B82F6), Act_LoadTrack, D,
+               0, 10.5f);
 
-        // Top mode toggles row: PFL, KEY LOCK, SLIP, QUANTIZE, TEMPO RANGE
+        // Top mode toggles row: PFL, KEY LOCK, SLIP, QUANTIZE, TEMPO RANGE, SYNC
         const float Row1Y = Y0 + 38 * U;
-        AddBtn(DX + 14 * U, Row1Y, 64 * U, 26 * U, TEXT("PFL"), V.bCuePfl.load(), CHex(0xFF9F1C), Act_Pfl, D);
-        AddBtn(DX + 84 * U, Row1Y, 76 * U, 26 * U, TEXT("KEY LOCK"), V.bKeyLock.load(), CHex(0x38D47A), Act_KeyLock, D,
-               0, 10.5f);
-        AddBtn(DX + 166 * U, Row1Y, 60 * U, 26 * U, TEXT("SLIP"), V.bSlipMode.load(), CHex(0xFF4268), Act_Slip, D);
-        AddBtn(DX + 232 * U, Row1Y, 62 * U, 26 * U, TEXT("QUANT"), Deck->bQuantize[D], CHex(0x3C9EFF), Act_Quantize, D,
-               0, 10.5f);
-        AddBtn(DX + 300 * U, Row1Y, 72 * U, 26 * U,
+        AddBtn(DX + 14 * U, Row1Y, 62 * U, 26 * U, TEXT("PFL"), V.bCuePfl.load(), CHex(0xFF9F1C), Act_Pfl, D);
+        AddBtn(DX + 82 * U, Row1Y, 76 * U, 26 * U, TEXT("KEY LOCK"), V.bKeyLock.load(), CHex(0x38D47A), Act_KeyLock, D,
+               0, 10.f);
+        AddBtn(DX + 164 * U, Row1Y, 58 * U, 26 * U, TEXT("SLIP"), V.bSlipMode.load(), CHex(0xFF4268), Act_Slip, D);
+        AddBtn(DX + 228 * U, Row1Y, 62 * U, 26 * U, TEXT("QUANT"), Deck->bQuantize[D], CHex(0x3C9EFF), Act_Quantize, D,
+               0, 10.f);
+        AddBtn(DX + 296 * U, Row1Y, 76 * U, 26 * U,
                UTF8_TO_TCHAR(FBoothSettingsData::TempoRangeLabel(Deck->TempoRangeIndex)), false, CHex(0x4E64A8),
-               Act_TempoRange, D, 0, 10.5f);
+               Act_TempoRange, D, 0, 10.f);
         AddBtn(DX + 378 * U, Row1Y, 78 * U, 26 * U, TEXT("SYNC"), false, CHex(0xFF9F1C), Act_Sync, D);
 
         // Loop & Beatjump strip
         const float Row2Y = Y0 + 72 * U;
-        AddBtn(DX + 14 * U, Row2Y, 44 * U, 26 * U, TEXT("IN"), false, CHex(0xFFB82E), Act_LoopIn, D);
-        AddBtn(DX + 62 * U, Row2Y, 48 * U, 26 * U, TEXT("OUT"), false, CHex(0xFFB82E), Act_LoopOut, D);
-        AddBtn(DX + 114 * U, Row2Y, 82 * U, 26 * U,
-               FString::Printf(TEXT("LOOP %.4g"), Deck->LoopBeats[D]), V.bLoopActive.load(), CHex(0x2EE676),
-               Act_LoopToggle, D, 0, 10.5f);
-        AddBtn(DX + 200 * U, Row2Y, 34 * U, 26 * U, TEXT("1/2"), false, CHex(0x3C9EFF), Act_LoopHalve, D, 0, 10.5f);
-        AddBtn(DX + 238 * U, Row2Y, 34 * U, 26 * U, TEXT("2X"), false, CHex(0x3C9EFF), Act_LoopDouble, D, 0, 10.5f);
-        AddBtn(DX + 278 * U, Row2Y, 44 * U, 26 * U, TEXT("ROLL"), V.bLoopRoll.load(), CHex(0xD946EF), Act_LoopRoll, D,
+        AddBtn(DX + 14 * U, Row2Y, 42 * U, 26 * U, TEXT("IN"), false, CHex(0xFFB82E), Act_LoopIn, D);
+        AddBtn(DX + 60 * U, Row2Y, 46 * U, 26 * U, TEXT("OUT"), false, CHex(0xFFB82E), Act_LoopOut, D);
+        AddBtn(DX + 110 * U, Row2Y, 82 * U, 26 * U, FString::Printf(TEXT("LOOP %.4g"), Deck->LoopBeats[D]),
+               V.bLoopActive.load(), CHex(0x2EE676), Act_LoopToggle, D, 0, 10.f);
+        AddBtn(DX + 196 * U, Row2Y, 34 * U, 26 * U, TEXT("1/2"), false, CHex(0x3C9EFF), Act_LoopHalve, D, 0, 10.f);
+        AddBtn(DX + 234 * U, Row2Y, 34 * U, 26 * U, TEXT("2X"), false, CHex(0x3C9EFF), Act_LoopDouble, D, 0, 10.f);
+        AddBtn(DX + 274 * U, Row2Y, 48 * U, 26 * U, TEXT("ROLL"), V.bLoopRoll.load(), CHex(0xD946EF), Act_LoopRoll, D,
                0, 10.f);
-        AddBtn(DX + 328 * U, Row2Y, 34 * U, 26 * U, TEXT("<<"), false, CHex(0x3C9EFF), Act_BeatjumpMinus, D, 0, 11.f);
+        AddBtn(DX + 328 * U, Row2Y, 34 * U, 26 * U, TEXT("<<"), false, CHex(0x3C9EFF), Act_BeatjumpMinus, D, 0, 10.5f);
         AddBtn(DX + 366 * U, Row2Y, 52 * U, 26 * U, FString::Printf(TEXT("BJ %.0f"), Deck->BeatjumpBeats[D]), false,
                CHex(0x3C9EFF), Act_BeatjumpStep, D, 0, 10.f);
-        AddBtn(DX + 422 * U, Row2Y, 34 * U, 26 * U, TEXT(">>"), false, CHex(0x3C9EFF), Act_BeatjumpPlus, D, 0, 11.f);
+        AddBtn(DX + 422 * U, Row2Y, 34 * U, 26 * U, TEXT(">>"), false, CHex(0x3C9EFF), Act_BeatjumpPlus, D, 0, 10.5f);
 
-        // Jog Wheel (center-left of deck)
+        // Two-Zone Jog Wheel: Outer Nudge Rim + Inner Scratch Platter
         const float JogR = 104 * U;
-        const FVector2D JogCenter(DX + 168 * U, Y0 + 232 * U);
+        const float RimInnerR = JogR * 0.72f;
+        const FVector2D JogCenter(DX + 162 * U, Y0 + 230 * U);
         const FBox2D JogBox(JogCenter - FVector2D(JogR, JogR), JogCenter + FVector2D(JogR, JogR));
-        const bool bJogOver = JogBox.IsInside(Mouse);
+        const float MouseDist = float(FVector2D::Distance(Mouse, JogCenter));
+        const bool bJogOver = MouseDist <= JogR;
+        const bool bOverPlatter = bJogOver && MouseDist < RimInnerR;
+        const bool bOverRim = bJogOver && MouseDist >= RimInnerR;
+        // Outer metallic nudge rim
         Hud->Box(JogCenter.X - JogR, JogCenter.Y - JogR, JogR * 2.f, JogR * 2.f,
-                 CHex(bJogOver ? 0x262D40 : 0x1A1F2D, 0.96f * Alpha), JogR);
-        const float PlatterR = JogR * 0.84f;
-        Hud->Box(JogCenter.X - PlatterR, JogCenter.Y - PlatterR, PlatterR * 2.f, PlatterR * 2.f,
-                 CHex(0x0B0D14, 0.98f * Alpha), PlatterR);
-        const float RingR = JogR * 0.62f;
+                 CHex(bOverRim ? 0x3D4966 : 0x262D3F, 0.96f * Alpha), JogR);
+        // Inner dark touch-sensitive scratch platter
+        Hud->Box(JogCenter.X - RimInnerR, JogCenter.Y - RimInnerR, RimInnerR * 2.f, RimInnerR * 2.f,
+                 CHex(bOverPlatter || V.bHand.load() ? 0x161D2E : 0x0B0D14, 0.98f * Alpha), RimInnerR);
+        const float RingR = JogR * 0.56f;
         Hud->Box(JogCenter.X - RingR, JogCenter.Y - RingR, RingR * 2.f, RingR * 2.f,
-                 (bPlaying ? CHex(0x1E6FFF, 0.35f * Alpha) : CHex(0x282E3F, 0.55f * Alpha)), RingR);
-        // Rotating needle on jog wheel
+                 (V.bHand.load() ? CHex(0xFF4268, 0.55f * Alpha)
+                  : bPlaying     ? CHex(0x1E6FFF, 0.35f * Alpha)
+                                 : CHex(0x282E3F, 0.55f * Alpha)),
+                 RingR);
         const float JogAngle = FMath::DegreesToRadians(float(FMath::Fmod(Deck->Heard(D) * 200.0, 360.0)));
         const FVector2D NeedleEnd =
-            JogCenter + FVector2D(FMath::Sin(JogAngle), -FMath::Cos(JogAngle)) * (PlatterR * 0.92f);
+            JogCenter + FVector2D(FMath::Sin(JogAngle), -FMath::Cos(JogAngle)) * (RimInnerR * 0.94f);
         if (UCanvas* C = Hud->Paper())
         {
             FCanvasLineItem Line(JogCenter, NeedleEnd);
@@ -235,15 +380,24 @@ void FBoothConsole::Draw(ABoothHud* Hud, float W, float H, float Alpha, FVector2
             Line.LineThickness = FMath::Max(2.5f, 3.5f * U);
             C->DrawItem(Line);
         }
-        Hud->Say(FString::Printf(TEXT("%+.1f%%"), (V.Tempo.load() - 1.f) * 100.f), JogCenter.X, JogCenter.Y, 15 * U,
-                 CHex(0xF4F6FF, Alpha), true, 0.5f);
+        Hud->Say(FString::Printf(TEXT("%+.2f%%"), (V.Tempo.load() - 1.f) * 100.f), JogCenter.X, JogCenter.Y - 6 * U,
+                 14.5f * U, CHex(0xF4F6FF, Alpha), true, 0.5f);
+        const TCHAR* ZoneHint = V.bHand.load()  ? TEXT("SCRATCH")
+                                : bOverPlatter  ? TEXT("SCRATCH")
+                                : bOverRim      ? TEXT("NUDGE RIM")
+                                                : TEXT("PLATTER / RIM");
+        Hud->Say(ZoneHint, JogCenter.X, JogCenter.Y + 14 * U, 9.5f * U,
+                 bOverPlatter || V.bHand.load() ? CHex(0xFF7B93, Alpha)
+                 : bOverRim                     ? CHex(0x52FF9A, Alpha)
+                                                : CHex(0x7E8AA6, Alpha),
+                 true, 0.5f);
         Controls.Add({JogBox, EControlKind::Jog, Act_JogPlatter, D, 0, 0.f, 0.f});
 
-        // Pitch Bend (- / +) beside jog
-        AddBtn(DX + 292 * U, Y0 + 130 * U, 48 * U, 30 * U, TEXT("BEND-"), false, CHex(0x3C9EFF), Act_BendMinus, D, 0,
-               10.f);
-        AddBtn(DX + 292 * U, Y0 + 166 * U, 48 * U, 30 * U, TEXT("BEND+"), false, CHex(0x3C9EFF), Act_BendPlus, D, 0,
-               10.f);
+        // Hold-and-Release Pitch Bend (- / +) beside jog
+        AddBtn(DX + 286 * U, Y0 + 130 * U, 56 * U, 32 * U, TEXT("BEND-"), Deck->HoldBendDir[D] < 0, CHex(0x3C9EFF),
+               Act_BendMinus, D, 0, 10.f);
+        AddBtn(DX + 286 * U, Y0 + 168 * U, 56 * U, 32 * U, TEXT("BEND+"), Deck->HoldBendDir[D] > 0, CHex(0x3C9EFF),
+               Act_BendPlus, D, 0, 10.f);
 
         // Tempo Fader (right side of deck)
         const float TFx = DX + 382 * U;
@@ -260,9 +414,10 @@ void FBoothConsole::Draw(ABoothHud* Hud, float W, float H, float Alpha, FVector2
         Controls.Add({FBox2D(FVector2D(TFx, TFy), FVector2D(TFx + TFw, TFy + TFh)), EControlKind::VFader,
                       Act_TempoFader, D, 0, TempoNorm, 0.5f});
 
-        // Transport buttons: CUE and PLAY/PAUSE (bottom left of deck)
-        AddBtn(DX + 18 * U, Y0 + 356 * U, 84 * U, 52 * U, TEXT("CUE"), !bPlaying && Deck->On[D] != nullptr,
-               CHex(0xFF9F1C), Act_Cue, D, 0, 14.f);
+        // Transport buttons: CUE (hold-aware) and PLAY/PAUSE
+        AddBtn(DX + 18 * U, Y0 + 356 * U, 84 * U, 52 * U, TEXT("CUE"),
+               (bHoldCue && HoldCueDeck == D) || (!bPlaying && Deck->On[D] != nullptr), CHex(0xFF9F1C), Act_Cue, D, 0,
+               14.f);
         AddBtn(DX + 112 * U, Y0 + 356 * U, 104 * U, 52 * U, bPlaying ? TEXT("PAUSE") : TEXT("PLAY"), bPlaying,
                CHex(0x2EE676), Act_Play, D, 0, 14.f);
 
@@ -284,41 +439,42 @@ void FBoothConsole::Draw(ABoothHud* Hud, float W, float H, float Alpha, FVector2
         }
     }
 
-    // ---- Draw Center Mixer + Beat FX Strip
+    // ---- Draw Center Mixer + Resonance + Crossfader Curve + Beat FX Strip
     const float MX = X0 + DeckW + 12 * U;
     Hud->Box(MX - 2 * U, Y0 - 2 * U, MixerW + 4 * U, ConsoleH + 4 * U, CHex(0x283044, 0.85f * Alpha), 10 * U);
     Hud->Box(MX, Y0, MixerW, ConsoleH, CHex(0x10131E, 0.96f * Alpha), 8 * U);
     Hud->Say(TEXT("CLUB MIXER"), MX + MixerW * 0.5f, Y0 + 18 * U, 13 * U, CHex(0xB4C0DA, Alpha), true, 0.5f);
 
-    // Channel Strips (Ch 1 on left, Ch 2 on right, Master & Cue in middle)
     for (int32 D = 0; D < 2; ++D)
     {
         const FBoothVoice& V = Deck->Audio->Deck[D];
-        const float CX = MX + (D == 0 ? 74 * U : MixerW - 74 * U);
-        const float KR = 18 * U;
-        AddKnob(FVector2D(CX, Y0 + 54 * U), KR, InvKnob(V.Trim.load()), 0.5f, TEXT("TRIM"), CHex(0xF0F4FF), Act_Trim,
+        const float CX = MX + (D == 0 ? 72 * U : MixerW - 72 * U);
+        const float KR = 17 * U;
+        AddKnob(FVector2D(CX, Y0 + 52 * U), KR, InvKnob(V.Trim.load()), 0.5f, TEXT("TRIM"), CHex(0xF0F4FF), Act_Trim,
                 D);
-        AddKnob(FVector2D(CX, Y0 + 110 * U), KR, InvKnob(V.High.load()), 0.5f, TEXT("HIGH"), CHex(0x3C9EFF), Act_High,
+        AddKnob(FVector2D(CX, Y0 + 106 * U), KR, InvKnob(V.High.load()), 0.5f, TEXT("HIGH"), CHex(0x3C9EFF), Act_High,
                 D);
-        AddBtn(CX + (D == 0 ? 28 * U : -54 * U), Y0 + 100 * U, 26 * U, 20 * U, TEXT("K"), V.bKillHigh.load(),
+        AddBtn(CX + (D == 0 ? 27 * U : -53 * U), Y0 + 96 * U, 26 * U, 20 * U, TEXT("K"), V.bKillHigh.load(),
                CHex(0xFF3344), Act_KillHigh, D, 0, 10.f);
-        AddKnob(FVector2D(CX, Y0 + 166 * U), KR, InvKnob(V.Mid.load()), 0.5f, TEXT("MID"), CHex(0xFFB82E), Act_Mid, D);
-        AddBtn(CX + (D == 0 ? 28 * U : -54 * U), Y0 + 156 * U, 26 * U, 20 * U, TEXT("K"), V.bKillMid.load(),
+        AddKnob(FVector2D(CX, Y0 + 160 * U), KR, InvKnob(V.Mid.load()), 0.5f, TEXT("MID"), CHex(0xFFB82E), Act_Mid, D);
+        AddBtn(CX + (D == 0 ? 27 * U : -53 * U), Y0 + 150 * U, 26 * U, 20 * U, TEXT("K"), V.bKillMid.load(),
                CHex(0xFF3344), Act_KillMid, D, 0, 10.f);
-        AddKnob(FVector2D(CX, Y0 + 222 * U), KR, InvKnob(V.Low.load()), 0.5f, TEXT("LOW"), CHex(0x2EE676), Act_Low, D);
-        AddBtn(CX + (D == 0 ? 28 * U : -54 * U), Y0 + 212 * U, 26 * U, 20 * U, TEXT("K"), V.bKillLow.load(),
+        AddKnob(FVector2D(CX, Y0 + 214 * U), KR, InvKnob(V.Low.load()), 0.5f, TEXT("LOW"), CHex(0x2EE676), Act_Low, D);
+        AddBtn(CX + (D == 0 ? 27 * U : -53 * U), Y0 + 204 * U, 26 * U, 20 * U, TEXT("K"), V.bKillLow.load(),
                CHex(0xFF3344), Act_KillLow, D, 0, 10.f);
 
-        // Sound Color FX knob + mode selector
+        // Sound Color FX knob + Resonance mini-knob + Mode badge
         const int32 CMode = V.ColorFxMode.load();
-        AddKnob(FVector2D(CX, Y0 + 282 * U), KR + 2 * U, InvColor(V.Color.load()), 0.5f, TEXT("COLOR"),
-                CHex(0xD946EF), Act_ColorKnob, D);
-        AddBtn(CX - 38 * U, Y0 + 314 * U, 76 * U, 22 * U, UTF8_TO_TCHAR(BoothFxRack::ColorFxName(CMode)), CMode > 0,
-               CHex(0xD946EF), Act_ColorMode, D, 0, 10.f);
+        AddKnob(FVector2D(CX - (D == 0 ? 12 * U : -12 * U), Y0 + 272 * U), KR + 1 * U, InvColor(V.Color.load()), 0.5f,
+                TEXT("COLOR"), CHex(0xD946EF), Act_ColorKnob, D);
+        AddKnob(FVector2D(CX + (D == 0 ? 32 * U : -32 * U), Y0 + 272 * U), 13 * U, V.ColorRes.load(), 0.35f,
+                TEXT("RES"), CHex(0xFF9F1C), Act_ColorRes, D);
+        AddBtn(CX - 38 * U, Y0 + 306 * U, 76 * U, 22 * U, UTF8_TO_TCHAR(BoothFxRack::ColorFxName(CMode)), CMode > 0,
+               CHex(0xD946EF), Act_ColorMode, D, 0, 9.5f);
 
         // Channel Fader + live level meter
         const float Fx = CX - 18 * U;
-        const float Fy = Y0 + 346 * U;
+        const float Fy = Y0 + 338 * U;
         const float Fw = 36 * U;
         const float Fh = 114 * U;
         const float FVal = FMath::Clamp(V.Fader.load(), 0.f, 1.f);
@@ -331,55 +487,120 @@ void FBoothConsole::Draw(ABoothHud* Hud, float W, float H, float Alpha, FVector2
                      Alpha);
     }
 
-    // Center Column: Master Level + Stereo Meters + Headphone Cue Section + Beat FX Unit
+    // Center Column: Master + Meters + Headphones + Beat FX
     const float MidX = MX + MixerW * 0.5f;
     AddKnob(FVector2D(MidX - 46 * U, Y0 + 62 * U), 20 * U, FMath::Clamp(Deck->Audio->Master.load() / 1.25f, 0.f, 1.f),
             0.8f, TEXT("MASTER"), CHex(0xFF4268), Act_MasterKnob, 0);
     DrawMeterBar(Hud, MidX + 18 * U, Y0 + 38 * U, 10 * U, 64 * U, Deck->Meters.B, Alpha);
     DrawMeterBar(Hud, MidX + 32 * U, Y0 + 38 * U, 10 * U, 64 * U, Deck->Meters.A, Alpha);
 
-    // Headphone Cue section
-    Hud->Say(TEXT("HEADPHONES"), MidX, Y0 + 124 * U, 10.5f * U, CHex(0x98A2B8, Alpha), true, 0.5f);
-    AddKnob(FVector2D(MidX - 46 * U, Y0 + 158 * U), 17 * U, Deck->Audio->CueMix.load(), 0.f, TEXT("CUE/MST"),
+    Hud->Say(TEXT("HEADPHONES"), MidX, Y0 + 122 * U, 10.5f * U, CHex(0x98A2B8, Alpha), true, 0.5f);
+    AddKnob(FVector2D(MidX - 46 * U, Y0 + 154 * U), 16 * U, Deck->Audio->CueMix.load(), 0.f, TEXT("CUE/MST"),
             CHex(0xFF9F1C), Act_CueMix, 0);
-    AddKnob(FVector2D(MidX + 46 * U, Y0 + 158 * U), 17 * U, FMath::Clamp(Deck->Audio->CueGain.load() / 1.5f, 0.f, 1.f),
+    AddKnob(FVector2D(MidX + 46 * U, Y0 + 154 * U), 16 * U, FMath::Clamp(Deck->Audio->CueGain.load() / 1.5f, 0.f, 1.f),
             0.57f, TEXT("LEVEL"), CHex(0xFF9F1C), Act_CueGain, 0);
-    AddBtn(MidX - 52 * U, Y0 + 196 * U, 104 * U, 24 * U,
+    AddBtn(MidX - 52 * U, Y0 + 190 * U, 104 * U, 24 * U,
            Deck->Audio->bSplitCue.load() ? TEXT("SPLIT CUE: ON") : TEXT("SPLIT CUE"), Deck->Audio->bSplitCue.load(),
            CHex(0xFF9F1C), Act_SplitCue, 0, 0, 10.f);
 
-    // Beat FX Unit
-    Hud->Box(MidX - 110 * U, Y0 + 234 * U, 220 * U, 198 * U, CHex(0x141826, 0.96f * Alpha), 6 * U);
-    Hud->Say(TEXT("BEAT FX"), MidX, Y0 + 248 * U, 11.5f * U, CHex(0x3C9EFF, Alpha), true, 0.5f);
+    // Beat FX Unit with live wet/dry & routing banner
     const int32 FxType = Deck->Audio->BeatFxType.load();
     const int32 FxTarget = Deck->Audio->BeatFxTarget.load();
     const int32 FxDiv = Deck->Audio->BeatFxDivIdx.load();
     const bool bFxOn = Deck->Audio->bBeatFxOn.load();
     static const TCHAR* TargetLabels[3] = {TEXT("DECK 1"), TEXT("DECK 2"), TEXT("MASTER")};
-    AddBtn(MidX - 98 * U, Y0 + 262 * U, 196 * U, 26 * U, UTF8_TO_TCHAR(BoothFxRack::BeatFxName(FxType)), false,
+    Hud->Box(MidX - 110 * U, Y0 + 224 * U, 220 * U, 206 * U,
+             bFxOn ? CHex(0x13223A, 0.96f * Alpha) : CHex(0x141826, 0.96f * Alpha), 6 * U);
+    Hud->Say(FString::Printf(TEXT("BEAT FX  [%s  %d%%]"), TargetLabels[FMath::Clamp(FxTarget, 0, 2)],
+                             FMath::RoundToInt(Deck->Audio->BeatFxDepth.load() * 100.f)),
+             MidX, Y0 + 238 * U, 10.5f * U, bFxOn ? CHex(0x52FF9A, Alpha) : CHex(0x3C9EFF, Alpha), true, 0.5f);
+    AddBtn(MidX - 98 * U, Y0 + 254 * U, 196 * U, 26 * U, UTF8_TO_TCHAR(BoothFxRack::BeatFxName(FxType)), false,
            CHex(0x3C9EFF), Act_BeatFxType, 0, 0, 11.5f);
-    AddBtn(MidX - 98 * U, Y0 + 294 * U, 94 * U, 24 * U, TargetLabels[FMath::Clamp(FxTarget, 0, 2)], false,
-           CHex(0x3C9EFF), Act_BeatFxTarget, 0, 0, 10.5f);
-    AddBtn(MidX + 4 * U, Y0 + 294 * U, 94 * U, 24 * U,
+    AddBtn(MidX - 98 * U, Y0 + 286 * U, 94 * U, 24 * U, TargetLabels[FMath::Clamp(FxTarget, 0, 2)], false,
+           CHex(0x3C9EFF), Act_BeatFxTarget, 0, 0, 10.f);
+    AddBtn(MidX + 4 * U, Y0 + 286 * U, 94 * U, 24 * U,
            FString::Printf(TEXT("%s BEAT"), UTF8_TO_TCHAR(BoothFxRack::BeatDivisionLabel(FxDiv))), false,
-           CHex(0x3C9EFF), Act_BeatFxDiv, 0, 0, 10.5f);
-    AddKnob(FVector2D(MidX - 48 * U, Y0 + 360 * U), 20 * U, Deck->Audio->BeatFxDepth.load(), 0.5f, TEXT("DEPTH"),
+           CHex(0x3C9EFF), Act_BeatFxDiv, 0, 0, 10.f);
+    AddKnob(FVector2D(MidX - 48 * U, Y0 + 354 * U), 20 * U, Deck->Audio->BeatFxDepth.load(), 0.5f, TEXT("WET/DRY"),
             CHex(0x3C9EFF), Act_BeatFxDepth, 0);
-    AddBtn(MidX + 6 * U, Y0 + 340 * U, 92 * U, 44 * U, bFxOn ? TEXT("FX ON") : TEXT("FX OFF"), bFxOn, CHex(0x3C9EFF),
+    AddBtn(MidX + 6 * U, Y0 + 334 * U, 92 * U, 44 * U, bFxOn ? TEXT("FX ON") : TEXT("FX OFF"), bFxOn, CHex(0x3C9EFF),
            Act_BeatFxToggle, 0, 0, 12.5f);
 
-    // Crossfader (bottom center of mixer)
+    // Crossfader + Crossfader Curve Selector
     const float CFw = 240 * U;
-    const float CFh = 38 * U;
+    const float CFh = 36 * U;
     const float CFx = MidX - CFw * 0.5f;
-    const float CFy = Y0 + ConsoleH - 54 * U;
+    const float CFy = Y0 + ConsoleH - 52 * U;
     const float Cross = FMath::Clamp(Deck->GetCrossAt(), 0.f, 1.f);
     Hud->Box(CFx, CFy + CFh * 0.5f - 3 * U, CFw, 6 * U, CHex(0x22283A, Alpha), 3 * U);
     Hud->Box(MidX - 1 * U, CFy + 4 * U, 2 * U, CFh - 8 * U, CHex(0x6E7A96, Alpha), 1.f);
     Hud->Box(CFx + Cross * (CFw - 24 * U), CFy + 4 * U, 24 * U, CFh - 8 * U, CHex(0xEEF2FF, Alpha), 4 * U);
-    Hud->Say(TEXT("CROSSFADER"), MidX, CFy - 10 * U, 10 * U, CHex(0x98A2B8, Alpha), false, 0.5f);
+    Hud->Say(TEXT("CROSSFADER"), MidX - 42 * U, CFy - 12 * U, 10 * U, CHex(0x98A2B8, Alpha), false, 0.5f);
+    AddBtn(MidX + 22 * U, CFy - 23 * U, 96 * U, 20 * U,
+           UTF8_TO_TCHAR(BoothDsp::CrossfaderCurveLabel(Deck->CrossfaderCurve)), false, CHex(0x3C9EFF), Act_CrossCurve,
+           0, 0, 9.5f);
     Controls.Add({FBox2D(FVector2D(CFx, CFy), FVector2D(CFx + CFw, CFy + CFh)), EControlKind::HFader, Act_Crossfader, 0,
                   0, Cross, 0.5f});
+
+    // ---- Populate Live Numeric Readout in Top Bar (Active Drag or Hovered Continuous Control)
+    FString Readout;
+    if (bDragging)
+        Readout = FormatReadout(Deck, ActiveDrag);
+    else
+    {
+        for (int32 I = Controls.Num() - 1; I >= 0; --I)
+        {
+            if (Controls[I].Kind != EControlKind::Button && Controls[I].Box.IsInside(Mouse))
+            {
+                Readout = FormatReadout(Deck, Controls[I]);
+                break;
+            }
+        }
+    }
+    if (Readout.IsEmpty())
+        Readout =
+            TEXT("CONSOLE MODE  |  Drag/Scroll controls  |  Shift+Drag = 4x fine  |  Double-click = Reset  |  F/ESC = Stand Up");
+    Hud->Say(Readout, X0 + (TotalW - 116 * U) * 0.5f, Y0 - 18 * U, 11.5f * U,
+             bDragging ? CHex(0xFFD048, Alpha) : CHex(0xB8C6E0, Alpha), bDragging, 0.5f);
+
+    // ---- Toggleable Keyboard Shortcut Cheatsheet Overlay
+    if (bShowHelp)
+    {
+        const float HW = 760 * U, HH = 290 * U;
+        const float HX = (W - HW) * 0.5f, HY = FMath::Max(20 * U, WaveY - HH - 12 * U);
+        Hud->Box(HX - 2 * U, HY - 2 * U, HW + 4 * U, HH + 4 * U, CHex(0x3C9EFF, 0.9f * Alpha), 8 * U);
+        Hud->Box(HX, HY, HW, HH, CHex(0x0B0E18, 0.95f * Alpha), 6 * U);
+        Hud->Say(TEXT("CONSOLE KEYBOARD SHORTCUTS   (PRESS ? TO CLOSE)"), HX + HW * 0.5f, HY + 22 * U, 13.5f * U,
+                 CHex(0xFFD048, Alpha), true, 0.5f);
+        static const TCHAR* LeftCol[] = {
+            TEXT("F / ESC      Stand up from Console"),
+            TEXT("Q            Switch Active Deck (1 / 2)"),
+            TEXT("SPACE / P    Play / Pause active deck"),
+            TEXT("C (hold)     Cue preview / return to cue"),
+            TEXT("Y            Sync tempo & beat phase"),
+            TEXT("D            Instant Doubles (clone other deck)"),
+            TEXT(", / . (hold) Pitch Bend - / + (continuous)"),
+            TEXT("1-8 / F1-F8  Hot Cues 1-8 (Shift clears)"),
+            TEXT("TAB          Music Browser (auto-returns)"),
+        };
+        static const TCHAR* RightCol[] = {
+            TEXT("L / [ / ]    Auto-Loop / Halve / Double"),
+            TEXT("I / J        Set Loop In / Loop Out"),
+            TEXT("R (hold)     Momentary Slip Loop Roll"),
+            TEXT("LEFT / RIGHT Beatjump backward / forward"),
+            TEXT("H            Headphone PFL toggle"),
+            TEXT("M / G / U    Key Lock / Slip / Quantize"),
+            TEXT("B            Beat FX On / Off toggle"),
+            TEXT("- / = / 0    Color FX sweep / reset"),
+            TEXT("Z / X / V    Low / Mid / High EQ Kill"),
+        };
+        for (int32 I = 0; I < UE_ARRAY_COUNT(LeftCol); ++I)
+        {
+            const float LY = HY + 54 * U + I * 24 * U;
+            Hud->Say(LeftCol[I], HX + 24 * U, LY, 12.f * U, CHex(0xDCE4F8, Alpha), false, 0.f);
+            Hud->Say(RightCol[I], HX + HW * 0.5f + 12 * U, LY, 12.f * U, CHex(0xDCE4F8, Alpha), false, 0.f);
+        }
+    }
 }
 
 void FBoothConsole::ApplyContinuous(const UObject* World, const FControlHit& C, float Norm)
@@ -409,6 +630,9 @@ void FBoothConsole::ApplyContinuous(const UObject* World, const FControlHit& C, 
     case Act_ColorKnob:
         Deck->Turn(C.Deck, "filter", Norm);
         break;
+    case Act_ColorRes:
+        Deck->SetColorResonance(C.Deck, Norm);
+        break;
     case Act_ChannelFader:
         Deck->Turn(C.Deck, "fader", Norm);
         break;
@@ -434,6 +658,11 @@ void FBoothConsole::ApplyContinuous(const UObject* World, const FControlHit& C, 
 
 void FBoothConsole::TriggerButton(const UObject* World, const FControlHit& C, bool bRightButton, bool bShift)
 {
+    if (C.Action == Act_ToggleHelp)
+    {
+        ToggleHelp();
+        return;
+    }
     ABoothDeck* Deck = ABoothDeck::Get(World);
     if (!Deck || !Deck->Audio)
         return;
@@ -461,10 +690,14 @@ void FBoothConsole::TriggerButton(const UObject* World, const FControlHit& C, bo
         Deck->SetTempoRangeIndex((Deck->TempoRangeIndex + 1) % 4);
         break;
     case Act_BendMinus:
-        Deck->Jog(C.Deck, -0.06f, false);
+        Deck->SetPitchBendHold(C.Deck, -1);
+        bHoldBend = true;
+        HoldBendDeck = C.Deck;
         break;
     case Act_BendPlus:
-        Deck->Jog(C.Deck, 0.06f, false);
+        Deck->SetPitchBendHold(C.Deck, 1);
+        bHoldBend = true;
+        HoldBendDeck = C.Deck;
         break;
     case Act_HotCue:
         if (bRightButton || bShift)
@@ -518,6 +751,9 @@ void FBoothConsole::TriggerButton(const UObject* World, const FControlHit& C, bo
     case Act_Pfl:
         Deck->SetCuePfl(C.Deck, !Deck->Audio->Deck[C.Deck].bCuePfl.load());
         break;
+    case Act_InstantDouble:
+        Deck->InstantDouble(C.Deck);
+        break;
     case Act_LoadTrack:
         PendingLoadDeck = C.Deck;
         if (FBoothMenu* Menu = ABoothHud::Menu(World))
@@ -538,6 +774,12 @@ void FBoothConsole::TriggerButton(const UObject* World, const FControlHit& C, bo
         break;
     case Act_SplitCue:
         Deck->SetSplitCue(!Deck->Audio->bSplitCue.load());
+        break;
+    case Act_CrossCurve:
+        Deck->SetCrossfaderCurve((Deck->CrossfaderCurve + 1) %
+                                 static_cast<int32>(BoothDsp::ECrossfaderCurve::Count));
+        FBoothSettings::Get().Data.CrossfaderCurve = Deck->CrossfaderCurve;
+        FBoothSettings::Get().Save();
         break;
     case Act_BeatFxToggle:
         Deck->ToggleBeatFx();
@@ -574,13 +816,15 @@ bool FBoothConsole::HandleMouseDown(const UObject* World, FVector2D Mouse, bool 
         }
         if (C.Kind == EControlKind::Jog)
         {
+            const float Dist = float(FVector2D::Distance(Mouse, C.Box.GetCenter()));
+            const float MaxR = float(C.Box.GetExtent().X);
+            if (Dist > MaxR)
+                continue;
             if (ABoothDeck* Deck = ABoothDeck::Get(World))
             {
                 Deck->ActiveDeck = C.Deck;
                 Deck->Touched();
-                const float Dist = float(FVector2D::Distance(Mouse, C.Box.GetCenter()));
-                const float Rim = float(C.Box.GetExtent().X) * 0.72f;
-                bHoldJogTop = Dist < Rim;
+                bHoldJogTop = Dist < MaxR * 0.72f;
                 HoldJogDeck = C.Deck;
                 if (bHoldJogTop)
                     Deck->Hand(C.Deck, true);
@@ -598,73 +842,84 @@ bool FBoothConsole::HandleMouseDown(const UObject* World, FVector2D Mouse, bool 
         bDragging = true;
         ActiveDrag = C;
         DragStartMouse = LastMouse = Mouse;
-        DragStartValue = C.Value;
-        if (C.Kind == EControlKind::HFader)
+        DragAccumValue = C.Value;
+        if (!bShift)
         {
-            const float W = FMath::Max(1.f, float(C.Box.Max.X - C.Box.Min.X));
-            ApplyContinuous(World, C, float((Mouse.X - C.Box.Min.X) / W));
-        }
-        else if (C.Kind == EControlKind::VFader)
-        {
-            const float H = FMath::Max(1.f, float(C.Box.Max.Y - C.Box.Min.Y));
-            const float Raw = float((Mouse.Y - C.Box.Min.Y) / H);
-            ApplyContinuous(World, C, C.Action == Act_TempoFader ? Raw : (1.f - Raw));
+            if (C.Kind == EControlKind::HFader)
+            {
+                const float W = FMath::Max(1.f, float(C.Box.Max.X - C.Box.Min.X));
+                DragAccumValue = FMath::Clamp(float((Mouse.X - C.Box.Min.X) / W), 0.f, 1.f);
+                ApplyContinuous(World, C, DragAccumValue);
+            }
+            else if (C.Kind == EControlKind::VFader)
+            {
+                const float H = FMath::Max(1.f, float(C.Box.Max.Y - C.Box.Min.Y));
+                const float Raw = float((Mouse.Y - C.Box.Min.Y) / H);
+                DragAccumValue = FMath::Clamp(C.Action == Act_TempoFader ? Raw : (1.f - Raw), 0.f, 1.f);
+                ApplyContinuous(World, C, DragAccumValue);
+            }
         }
         return true;
     }
     return false;
 }
 
-bool FBoothConsole::HandleMouseMove(const UObject* World, FVector2D Mouse)
+bool FBoothConsole::HandleMouseMove(const UObject* World, FVector2D Mouse, bool bShift)
 {
     if (!bVisible || !bDragging)
         return false;
     const FVector2D Delta = Mouse - LastMouse;
     LastMouse = Mouse;
+    const float Precision = bShift ? 0.25f : 1.0f; // Shift+drag = 4x fine precision
     if (ActiveDrag.Kind == EControlKind::Jog)
     {
         if (ABoothDeck* Deck = ABoothDeck::Get(World))
-            Deck->Jog(HoldJogDeck, float(Delta.X) * 0.0045f, bHoldJogTop);
+            Deck->Jog(HoldJogDeck, float(Delta.X) * 0.0045f * Precision, bHoldJogTop);
         return true;
     }
     if (ActiveDrag.Kind == EControlKind::Knob)
     {
-        const float NewVal = DragStartValue + float(DragStartMouse.Y - Mouse.Y) * 0.006f;
-        ApplyContinuous(World, ActiveDrag, NewVal);
+        DragAccumValue = FMath::Clamp(DragAccumValue - float(Delta.Y) * 0.006f * Precision, 0.f, 1.f);
+        ApplyContinuous(World, ActiveDrag, DragAccumValue);
         return true;
     }
     if (ActiveDrag.Kind == EControlKind::HFader)
     {
         const float W = FMath::Max(1.f, float(ActiveDrag.Box.Max.X - ActiveDrag.Box.Min.X));
-        ApplyContinuous(World, ActiveDrag, float((Mouse.X - ActiveDrag.Box.Min.X) / W));
+        DragAccumValue = FMath::Clamp(DragAccumValue + float(Delta.X) / W * Precision, 0.f, 1.f);
+        ApplyContinuous(World, ActiveDrag, DragAccumValue);
         return true;
     }
     if (ActiveDrag.Kind == EControlKind::VFader)
     {
         const float H = FMath::Max(1.f, float(ActiveDrag.Box.Max.Y - ActiveDrag.Box.Min.Y));
-        const float Raw = float((Mouse.Y - ActiveDrag.Box.Min.Y) / H);
-        ApplyContinuous(World, ActiveDrag, ActiveDrag.Action == Act_TempoFader ? Raw : (1.f - Raw));
+        const float Sign = ActiveDrag.Action == Act_TempoFader ? 1.f : -1.f;
+        DragAccumValue = FMath::Clamp(DragAccumValue + Sign * float(Delta.Y) / H * Precision, 0.f, 1.f);
+        ApplyContinuous(World, ActiveDrag, DragAccumValue);
         return true;
     }
     return true;
 }
 
-bool FBoothConsole::HandleMouseUp(const UObject* World)
+void FBoothConsole::ReleaseAllHolds(const UObject* World)
 {
-    bool bHandled = false;
     if (bHoldCue)
     {
         bHoldCue = false;
         if (ABoothDeck* Deck = ABoothDeck::Get(World))
             Deck->Cue(HoldCueDeck, false);
-        bHandled = true;
     }
     if (bHoldRoll)
     {
         bHoldRoll = false;
         if (ABoothDeck* Deck = ABoothDeck::Get(World))
             Deck->LoopRoll(HoldRollDeck, HoldRollBeats, false);
-        bHandled = true;
+    }
+    if (bHoldBend)
+    {
+        bHoldBend = false;
+        if (ABoothDeck* Deck = ABoothDeck::Get(World))
+            Deck->SetPitchBendHold(HoldBendDeck, 0);
     }
     if (bDragging)
     {
@@ -675,15 +930,21 @@ bool FBoothConsole::HandleMouseUp(const UObject* World)
             bHoldJogTop = false;
         }
         bDragging = false;
-        bHandled = true;
     }
-    return bHandled;
 }
 
-bool FBoothConsole::HandleWheel(const UObject* World, FVector2D Mouse, float Delta)
+bool FBoothConsole::HandleMouseUp(const UObject* World)
+{
+    const bool bAny = bHoldCue || bHoldRoll || bHoldBend || bDragging;
+    ReleaseAllHolds(World);
+    return bAny;
+}
+
+bool FBoothConsole::HandleWheel(const UObject* World, FVector2D Mouse, float Delta, bool bShift)
 {
     if (!bVisible)
         return false;
+    const float Precision = bShift ? 0.25f : 1.0f;
     for (int32 I = Controls.Num() - 1; I >= 0; --I)
     {
         const FControlHit& C = Controls[I];
@@ -692,13 +953,12 @@ bool FBoothConsole::HandleWheel(const UObject* World, FVector2D Mouse, float Del
         if (C.Kind == EControlKind::Jog)
         {
             if (ABoothDeck* Deck = ABoothDeck::Get(World))
-                Deck->Jog(C.Deck, Delta * 0.04f, false);
+                Deck->Jog(C.Deck, Delta * 0.04f * Precision, false);
             return true;
         }
         if (C.Kind == EControlKind::Knob || C.Kind == EControlKind::VFader || C.Kind == EControlKind::HFader)
         {
-            const float Step = Delta * 0.03f;
-            ApplyContinuous(World, C, C.Value + Step);
+            ApplyContinuous(World, C, C.Value + Delta * 0.025f * Precision);
             return true;
         }
     }

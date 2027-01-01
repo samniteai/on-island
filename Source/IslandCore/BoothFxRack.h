@@ -191,12 +191,14 @@ namespace BoothFxRack
         }
 
         // Process one stereo sample. Mode == 0 (ClassicFilter) is a no-op here (handled by stock FBoothSweep).
-        void Process(int32_t Mode, float Goal, float Bpm, float& L, float& R)
+        void Process(int32_t Mode, float Goal, float Bpm, float& L, float& R, float Resonance = 0.35f)
         {
             if (Mode <= 0 || Mode >= static_cast<int32_t>(EColorFxMode::Count))
                 return;
             if (!bInit)
                 Init(Rate);
+
+            Resonance = ClampF(Resonance, 0.f, 1.f);
 
             Smoothed += (Goal - Smoothed) * 0.0025f;
             const float Amt = std::abs(Smoothed);
@@ -218,7 +220,7 @@ namespace BoothFxRack
                 const float Hz = bHigh ? (60.f * std::pow(120.f, Amt)) : (18000.f * std::pow(90.f / 18000.f, Amt));
                 const float Fc = ClampF(Hz / Rate, 0.001f, 0.42f);
                 const float F = Fc * 1.16f;
-                const float Res = ClampF(1.6f + 2.15f * Amt, 0.f, 3.85f);
+                const float Res = ClampF(0.6f + 2.9f * Resonance + 0.35f * Amt, 0.f, 3.85f);
                 for (int32_t C = 0; C < 2; ++C)
                 {
                     float* S = Ladder[C];
@@ -260,7 +262,7 @@ namespace BoothFxRack
                 // Resonant band-passed white noise sweep
                 const float CenterHz = 220.f * std::pow(32.f, ClampF((Smoothed + 1.f) * 0.5f, 0.f, 1.f));
                 const float F = 2.f * std::sin(Pi * ClampF(CenterHz / Rate, 0.002f, 0.40f));
-                const float Q = 0.22f;
+                const float Q = ClampF(0.55f - 0.43f * Resonance, 0.08f, 0.65f);
                 const float Level = Amt * 0.38f * Wet;
                 for (int32_t C = 0; C < 2; ++C)
                 {

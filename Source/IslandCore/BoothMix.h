@@ -3,16 +3,8 @@
 #pragma once
 #include "CoreMinimal.h"
 #include "BoothSong.h"
+#include "BoothDspCore.h"
 #include "BoothFxRack.h"
-#if defined(__clang__)
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wshadow"
-#pragma clang diagnostic ignored "-Wsign-conversion"
-#endif
-#include "ThirdParty/signalsmith-stretch/signalsmith-stretch.h"
-#if defined(__clang__)
-#pragma clang diagnostic pop
-#endif
 #include <atomic>
 
 struct FBoothSplit // cuts sound in two at one pitch, steep enough that a killed bass is really gone (24 dB an
@@ -75,8 +67,9 @@ struct FBoothSweep // the filter knob: down is a low pass, up is a high pass, th
 
     static float HighHz(float X) { return 12 * FMath::Pow(9000 / 12.f, FMath::Clamp(X, 0.f, 1.f)); }
 
-    /** Once per sample, before the two sides. False: the knob is in the middle and nothing has to be done. */
-    FORCEINLINE bool Step(float Goal, float Rate)
+    /** Once per sample, before the two sides. False: the knob is in the middle and nothing has to be done.
+        Default Resonance = 0.35 reproduces stock 1.54 / 0.55 Butterworth-ring damping identically. */
+    FORCEINLINE bool Step(float Goal, float Rate, float Resonance = 0.35f)
     {
         At += (Goal - At) * .0022f;
         const bool bOn = FMath::Abs(Goal) > .001f || FMath::Abs(At) > .004f;
@@ -95,10 +88,13 @@ struct FBoothSweep // the filter knob: down is a low pass, up is a high pass, th
         {
             Left = 16;
             const float Lo = LowHz(At), Hi = HighHz(At);
-            Cut[0].Set(Lo, Rate, 1.54f);
-            Cut[1].Set(Lo, Rate, .55f);
-            Cut[2].Set(Hi, Rate, 1.54f);
-            Cut[3].Set(Hi, Rate, .55f);
+            const bool bDefault = FMath::Abs(Resonance - 0.35f) < 0.005f;
+            const float Ring1 = bDefault ? 1.54f : FMath::Lerp(1.85f, 0.65f, FMath::Clamp(Resonance, 0.f, 1.f));
+            const float Ring2 = bDefault ? 0.55f : FMath::Lerp(0.90f, 0.14f, FMath::Clamp(Resonance, 0.f, 1.f));
+            Cut[0].Set(Lo, Rate, Ring1);
+            Cut[1].Set(Lo, Rate, Ring2);
+            Cut[2].Set(Hi, Rate, Ring1);
+            Cut[3].Set(Hi, Rate, Ring2);
         }
         return true; // both cuts always run, so passing through the middle never clicks
     }
@@ -199,35 +195,6 @@ struct FBoothOpeningFilter
     }
 };
 
-/** Optional Master Tempo / Key Lock time-stretcher powered by MIT Signalsmith Stretch.
-    Lazily allocated only when Key Lock is enabled on a deck, so stock Auto-Mix has zero overhead. */
-struct FBoothKeyLock
-{
-    static constexpr int32 OutBlock = 256;
-    static constexpr int32 MaxInBlock = 1024;
-    signalsmith::stretch::SignalsmithStretch<float> Stretch;
-    float ConfiguredRate = 0.f;
-    float InBuf[2][MaxInBlock] = {};
-    float OutBuf[2][OutBlock] = {};
-    int32 ReadAt = OutBlock;
-
-    void Ensure(float Rate)
-    {
-        if (FMath::IsNearlyEqual(ConfiguredRate, Rate, 1.f))
-            return;
-        ConfiguredRate = Rate;
-        Stretch.presetCheaper(2, Rate);
-        Stretch.setTransposeFactor(1.f);
-        Reset();
-    }
-
-    void Reset()
-    {
-        Stretch.reset();
-        ReadAt = OutBlock;
-    }
-};
-
 struct FBoothVoice
 {
     // set from the game or the controller, read by the sound
@@ -240,6 +207,7 @@ struct FBoothVoice
     std::atomic<bool> bKeyLock{false}, bCuePfl{false}, bSlipMode{false};
     std::atomic<bool> bKillHigh{false}, bKillMid{false}, bKillLow{false};
     std::atomic<int32> ColorFxMode{0}; // 0: stock FBoothSweep, 1..6: BoothFxRack::EColorFxMode
+    std::atomic<float> ColorRes{0.35f}; // 0..1 resonance (0.35 = stock Butterworth-ring filter)
     std::atomic<bool> bLoopActive{false}, bLoopRoll{false};
     std::atomic<double> LoopInFrame{-1.0}, LoopOutFrame{-1.0};
     // told back
@@ -251,6 +219,15 @@ struct FBoothVoice
     double SlipFrame = -1.0;
 
     FBoothOpeningFilter Opening;
+
+    /** Pre-allocate Key Lock & Color FX buffers once during UBoothAudio::Init() (zero audio-thread allocations). */
+    void PrepareDsp(float Rate)
+    {
+        if (!KeyLock)
+            KeyLock = MakeUnique<BoothDsp::FKeyLockEngine>();
+        KeyLock->Init(Rate);
+        ColorFx.Init(Rate);
+    }
 
     void Load(TSharedPtr<FBoothSong> S)
     {
@@ -312,8 +289,6 @@ struct FBoothVoice
                 Bot[C].Set(230, Rate);
                 Top[C].Set(2600, Rate);
             }
-            if (ColorFx.bInit)
-                ColorFx.Init(Rate);
         }
         P = Song ? Song->Pcm.GetData() : nullptr;
         Ch = Song ? Song->Channels : 2;
@@ -336,12 +311,7 @@ struct FBoothVoice
         Todo = Push.exchange(0);
         bWantKeyLock = bKeyLock.load(std::memory_order_relaxed);
         ActiveColorMode = ColorFxMode.load(std::memory_order_relaxed);
-        if (bWantKeyLock && !KeyLock)
-            KeyLock = MakeUnique<FBoothKeyLock>();
-        if (bWantKeyLock && KeyLock)
-            KeyLock->Ensure(Rate);
-        if (ActiveColorMode > 0 && !ColorFx.bInit)
-            ColorFx.Init(Rate);
+        ActiveColorRes = ColorRes.load(std::memory_order_relaxed);
     }
 
     FORCEINLINE void Add(float& L, float& R, float* OutPflL = nullptr, float* OutPflR = nullptr)
@@ -383,14 +353,15 @@ struct FBoothVoice
             return;
         }
 
-        // Loop wrap with 12 ms anti-click crossfade via Jump()
-        if (bLoopActive.load(std::memory_order_relaxed) && Spin > 0.f)
-        {
-            const double InF = LoopInFrame.load(std::memory_order_relaxed);
-            const double OutF = LoopOutFrame.load(std::memory_order_relaxed);
-            if (OutF > InF + 128.0 && Frame >= OutF)
-                Jump(InF + FMath::Fmod(Frame - OutF, OutF - InF));
-        }
+        const bool bLoop = bLoopActive.load(std::memory_order_relaxed) && Spin > 0.f;
+        const double InF = LoopInFrame.load(std::memory_order_relaxed);
+        const double OutF = LoopOutFrame.load(std::memory_order_relaxed);
+        const bool bUseStretch = bWantKeyLock && KeyLock && KeyLock->bInitialized && !bHeld && Spin > 0.2f &&
+                                 Spin < 3.0f && FMath::Abs(Spin - 1.f) >= 0.0005f;
+
+        // Loop wrap for non-Key-Lock playback (Key Lock handles crossfaded loop wrap internally without resetting STFT)
+        if (!bUseStretch && bLoop && OutF > InF + 128.0 && Frame >= OutF)
+            Jump(BoothDsp::WrapLoopFrame(Frame, true, InF, OutF));
 
         const int64 F = FMath::FloorToInt64(Frame);
         if (F < 1 || F + 2 >= Frames)
@@ -407,40 +378,13 @@ struct FBoothVoice
         }
 
         float X[2];
-        const bool bUseStretch = bWantKeyLock && KeyLock && !bHeld && Spin > 0.2f && Spin < 3.0f &&
-                                 FMath::Abs(Spin - 1.f) >= 0.0005f;
         if (bUseStretch)
         {
-            if (KeyLock->ReadAt >= FBoothKeyLock::OutBlock)
-            {
-                const int32 InCount =
-                    FMath::Clamp(FMath::RoundToInt(FBoothKeyLock::OutBlock * Spin * Step), 16,
-                                 FBoothKeyLock::MaxInBlock);
-                const bool bLoop = bLoopActive.load(std::memory_order_relaxed);
-                const double InF = LoopInFrame.load(std::memory_order_relaxed);
-                const double OutF = LoopOutFrame.load(std::memory_order_relaxed);
-                for (int32 K = 0; K < InCount; ++K)
-                {
-                    if (bLoop && OutF > InF + 128.0 && Frame >= OutF)
-                        Frame = InF + FMath::Fmod(Frame - OutF, OutF - InF);
-                    const int64 Fi = FMath::Clamp(FMath::FloorToInt64(Frame), int64(0), Frames - 1);
-                    const int16* Smp = P + Fi * Ch;
-                    KeyLock->InBuf[0][K] = float(Smp[0]);
-                    KeyLock->InBuf[1][K] = float(Smp[Ch > 1 ? 1 : 0]);
-                    Frame += 1.0;
-                }
-                float* InPtrs[2] = {KeyLock->InBuf[0], KeyLock->InBuf[1]};
-                float* OutPtrs[2] = {KeyLock->OutBuf[0], KeyLock->OutBuf[1]};
-                KeyLock->Stretch.process(InPtrs, InCount, OutPtrs, FBoothKeyLock::OutBlock);
-                KeyLock->ReadAt = 0;
-            }
-            X[0] = KeyLock->OutBuf[0][KeyLock->ReadAt];
-            X[1] = KeyLock->OutBuf[1][KeyLock->ReadAt];
-            ++KeyLock->ReadAt;
+            KeyLock->Step(P, Ch, Frames, Frame, Step * double(Spin), bLoop, InF, OutF, X[0], X[1]);
         }
         else
         {
-            if (KeyLock && KeyLock->ReadAt < FBoothKeyLock::OutBlock)
+            if (KeyLock && KeyLock->bPrimed)
                 KeyLock->Reset();
             const float T = Frame - F;
             const int16* Q = P + (F - 1) * Ch;
@@ -472,7 +416,7 @@ struct FBoothVoice
                 X[C] = Opening.Run(C, X[C]);
         const bool bLift = Lift.Step();
         const float ColorGoal = Color.load(std::memory_order_relaxed);
-        const bool bSweep = ActiveColorMode == 0 && Sweep.Step(ColorGoal, Set);
+        const bool bSweep = ActiveColorMode == 0 && Sweep.Step(ColorGoal, Set, ActiveColorRes);
         const float Gain = FMath::Min(1.f, FMath::Abs(Spin) * 12) / 32768.f;
         const bool bFlat = FMath::Abs(Now4[0] - 1) + FMath::Abs(Now4[1] - 1) + FMath::Abs(Now4[2] - 1) < .002f;
         Eq += ((bFlat ? 0.f : 1.f) - Eq) * .002f;
@@ -489,7 +433,8 @@ struct FBoothVoice
             MixOut[C] = Mix;
         }
         if (ActiveColorMode > 0)
-            ColorFx.Process(ActiveColorMode, ColorGoal, SongBpm * FMath::Max(0.25f, Want), MixOut[0], MixOut[1]);
+            ColorFx.Process(ActiveColorMode, ColorGoal, SongBpm * FMath::Max(0.25f, Want), MixOut[0], MixOut[1],
+                            ActiveColorRes);
         for (int32 C = 0; C < 2; ++C)
         {
             float Mix = MixOut[C];
@@ -567,11 +512,11 @@ private:
     float Old = 0;
     bool bGo = false, bHeld = false, bWantKeyLock = false;
     int32 ActiveColorMode = 0;
-    float Set = 0, Want = 1, Spin = 0, Eq = 0, Sum = 0, SongBpm = 124.f, Goal[5] = {1, 1, 1, 1, 1},
-          Now4[5] = {1, 1, 1, 1, 1};
+    float Set = 0, Want = 1, Spin = 0, Eq = 0, Sum = 0, SongBpm = 124.f, ActiveColorRes = 0.35f,
+          Goal[5] = {1, 1, 1, 1, 1}, Now4[5] = {1, 1, 1, 1, 1};
     int32 Count = 0;
     FBoothSplit Bot[2], Top[2];
     FBoothSweep Sweep;
     BoothFxRack::FBoothColorFx ColorFx;
-    TUniquePtr<FBoothKeyLock> KeyLock;
+    TUniquePtr<BoothDsp::FKeyLockEngine> KeyLock;
 };

@@ -146,8 +146,15 @@ void ABoothPlayer::SetBentIn(bool bOn)
     if (bOn)
     {
         const ABoothDeck* D = ABoothDeck::Get(this);
-        if (!D || (D->Mode != 1 && !D->AtDecks()))
+        if (!D || D->Mode != 1)
             return;
+        if (!D->NearBooth())
+        {
+            ABoothHud::Tell(TEXT("Step closer to the DJ booth to use the console."), 3.f);
+            return;
+        }
+        if (UCharacterMovementComponent* M = GetCharacterMovement())
+            M->StopMovementImmediately();
     }
     bBentIn = bOn;
 }
@@ -159,7 +166,7 @@ void ABoothPlayer::ToggleBentIn()
 
 void ABoothPlayer::DoMove(const FInputActionValue& V)
 {
-    if (Waiting() || bBentIn)
+    if (Waiting() || bBentIn || BendAlpha > 0.05f)
         return;
     if (const FBoothMenu* Menu = ABoothHud::Menu(this); Menu && Menu->IsConfirming())
         return;
@@ -171,6 +178,8 @@ void ABoothPlayer::DoMove(const FInputActionValue& V)
 
 void ABoothPlayer::DoLook(const FInputActionValue& V)
 {
+    if (bBentIn || BendAlpha > 0.02f)
+        return;
     if (const FBoothMenu* M = ABoothHud::Menu(this))
         if (M->HoldView())
             return;
@@ -184,7 +193,8 @@ void ABoothPlayer::DoLook(const FInputActionValue& V)
 void ABoothPlayer::DoStickLook(const FInputActionValue& V)
 {
     // Mouse input is already a delta. Only the analog stick needs time scaling.
-    if (Waiting() || !FSlateApplication::IsInitialized() || !FSlateApplication::Get().IsActive())
+    if (bBentIn || BendAlpha > 0.02f || Waiting() || !FSlateApplication::IsInitialized() ||
+        !FSlateApplication::Get().IsActive())
         return;
     if (const FBoothMenu* M = ABoothHud::Menu(this); M && M->HoldView())
         return;
@@ -225,6 +235,8 @@ void ABoothPlayer::FastOff()
 
 void ABoothPlayer::DoSmoke()
 {
+    if (bBentIn || BendAlpha > 0.05f)
+        return;
     if (Waiting())
     {
         DoClick();
@@ -239,7 +251,7 @@ void ABoothPlayer::DoSmoke()
 
 void ABoothPlayer::DoPlay()
 {
-    if (Waiting())
+    if (Waiting() || bBentIn)
         return;
     if (ABoothDeck* D = ABoothDeck::Get(this))
     {
@@ -252,6 +264,8 @@ void ABoothPlayer::DoPlay()
 
 void ABoothPlayer::DoClick()
 {
+    if (bBentIn || BendAlpha > 0.05f)
+        return;
     if (Waiting())
     {
         if (ABoothIntro* I = ABoothIntro::Get(this))
@@ -263,6 +277,8 @@ void ABoothPlayer::DoClick()
 
 void ABoothPlayer::DoUse()
 {
+    if (bBentIn || BendAlpha > 0.05f)
+        return;
     if (Waiting())
     {
         DoClick();
@@ -274,18 +290,24 @@ void ABoothPlayer::DoUse()
 
 void ABoothPlayer::DoOne()
 {
+    if (bBentIn || BendAlpha > 0.05f)
+        return;
     if (AShotsTable* T = AShotsTable::Get(this))
         T->Choose(AShotsTable::DrinkForCard(0));
 }
 
 void ABoothPlayer::DoTwo()
 {
+    if (bBentIn || BendAlpha > 0.05f)
+        return;
     if (AShotsTable* T = AShotsTable::Get(this))
         T->Choose(AShotsTable::DrinkForCard(1));
 }
 
 void ABoothPlayer::DoSwap()
 {
+    if (bBentIn || BendAlpha > 0.05f)
+        return;
     if (AShotsTable* T = AShotsTable::Get(this))
         T->Choose(1 - T->Pick);
 }
