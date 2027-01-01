@@ -371,6 +371,14 @@ void FBoothSettingsUI::Draw(ABoothHud* Hud, float W, float H, float, FVector2D M
         Hud->Say(TEXT("Reduced Flashing Lights:"), CX, Y + 18 * U, 15 * U, SHex(0xDCE2F2), false, 0.f);
         DrawButton(CX + 320 * U, Y, 140 * U, 36 * U, Cfg.bReducedFlashing ? TEXT("REDUCED") : TEXT("FULL SHOW"),
                    Cfg.bReducedFlashing, 35, 0);
+        Y += 50 * U;
+
+        Hud->Say(TEXT("3D Console Mode / Calibration:"), CX, Y + 18 * U, 15 * U, SHex(0xDCE2F2), false, 0.f);
+        const int32 CMode = FBoothConsole::GetConsoleModeCVar();
+        static const TCHAR* ModeLabels[3] = {TEXT("AUTO 3D/2D"), TEXT("FORCE 3D"), TEXT("FORCE 2D")};
+        DrawButton(CX + 320 * U, Y, 145 * U, 36 * U, ModeLabels[FMath::Clamp(CMode, 0, 2)], CMode != 2, 36, 0);
+        const bool bZones = FBoothConsole::GetShowZonesCVar();
+        DrawButton(CX + 477 * U, Y, 165 * U, 36 * U, bZones ? TEXT("ZONES: ON") : TEXT("ZONES: OFF"), bZones, 37, 0);
     }
     else if (Tab == 3)
     {
@@ -576,6 +584,12 @@ bool FBoothSettingsUI::HandleMouseDown(const UObject* World, FVector2D Mouse)
             Cfg.bReducedFlashing = !Cfg.bReducedFlashing;
             FBoothSettings::Get().Save();
             FBoothSettings::Get().Apply(World);
+            return true;
+        case 36:
+            FBoothConsole::SetConsoleModeCVar((FBoothConsole::GetConsoleModeCVar() + 1) % 3);
+            return true;
+        case 37:
+            FBoothConsole::SetShowZonesCVar(!FBoothConsole::GetShowZonesCVar());
             return true;
         case 40:
             if (World)

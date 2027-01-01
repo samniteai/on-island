@@ -77,10 +77,15 @@ public:
     // Asset-blind 3D hardware spatial capture (P2, BostromMixer, P3, BostromFX, plus optional P1/P4)
     FBoothHardwareUnit HardwareUnits[static_cast<int32>(BoothConsoleMath::EHardwareUnit::Count)];
     BoothConsoleMath::FAxisAdjust HardwareAdjust[static_cast<int32>(BoothConsoleMath::EHardwareUnit::Count)];
+    BoothConsoleMath::FConsoleLayoutConfig ConsoleLayout = BoothConsoleMath::FConsoleLayoutConfig::MakeDefault();
     BoothConsoleMath::FBoothFrame ConsoleFrame;
     FBox ConsoleUnionBounds = FBox(ForceInit);
 
     void RebuildConsoleSurfaces();
+    bool ReloadConsoleLayout(FString* OutSourcePath = nullptr);
+    bool HasValid3DConsole() const;
+    void LogHardwareLayout() const;
+    static FString ConsoleLayoutFilePath();
     const BoothConsoleMath::FUnitSurface* GetUnitSurface(BoothConsoleMath::EHardwareUnit Unit) const;
     FBox GetFocusBounds(BoothConsoleMath::EConsoleFocus Focus) const;
     void Zoom(int32 Steps); // + closer, - further out. Both decks together, so the beats stay comparable

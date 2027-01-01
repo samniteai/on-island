@@ -6,7 +6,10 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <limits>
+#include <string>
 #include <vector>
 
 namespace BoothConsoleMath
@@ -251,8 +254,184 @@ namespace BoothConsoleMath
         BeatFxType,
         BeatFxTarget,
         BeatFxDiv,
-        BeatFxDepth
+        BeatFxDepth,
+        RmxReleaseFx, // Hold-and-release RMX-1000 Release FX lever (Deck = -1)
+        RmxXPad // Hold-and-drag RMX-1000 X-Pad (Deck = -1)
     };
+
+    inline const char* HardwareUnitShortName(EHardwareUnit Unit)
+    {
+        switch (Unit)
+        {
+        case EHardwareUnit::LeftCdj:
+            return "P2";
+        case EHardwareUnit::CenterMixer:
+            return "MIXER";
+        case EHardwareUnit::RightCdj:
+            return "P3";
+        case EHardwareUnit::RmxFx:
+            return "RMX";
+        case EHardwareUnit::OuterLeftCdj:
+            return "P1";
+        case EHardwareUnit::OuterRightCdj:
+            return "P4";
+        default:
+            return "UNIT";
+        }
+    }
+
+    inline bool IsSharedControlAction(EControlZoneAction Action)
+    {
+        switch (Action)
+        {
+        case EControlZoneAction::MasterKnob:
+        case EControlZoneAction::CueMix:
+        case EControlZoneAction::CueGain:
+        case EControlZoneAction::SplitCue:
+        case EControlZoneAction::Crossfader:
+        case EControlZoneAction::CrossCurve:
+        case EControlZoneAction::BeatFxToggle:
+        case EControlZoneAction::BeatFxType:
+        case EControlZoneAction::BeatFxTarget:
+        case EControlZoneAction::BeatFxDiv:
+        case EControlZoneAction::BeatFxDepth:
+        case EControlZoneAction::RmxReleaseFx:
+        case EControlZoneAction::RmxXPad:
+            return true;
+        default:
+            return false;
+        }
+    }
+
+    inline const char* ControlActionName(EControlZoneAction Action)
+    {
+        switch (Action)
+        {
+        case EControlZoneAction::Play: return "Play";
+        case EControlZoneAction::Cue: return "Cue";
+        case EControlZoneAction::Sync: return "Sync";
+        case EControlZoneAction::KeyLock: return "KeyLock";
+        case EControlZoneAction::TempoRange: return "TempoRange";
+        case EControlZoneAction::TempoFader: return "TempoFader";
+        case EControlZoneAction::BendMinus: return "BendMinus";
+        case EControlZoneAction::BendPlus: return "BendPlus";
+        case EControlZoneAction::HotCue: return "HotCue";
+        case EControlZoneAction::LoopIn: return "LoopIn";
+        case EControlZoneAction::LoopOut: return "LoopOut";
+        case EControlZoneAction::LoopToggle: return "LoopToggle";
+        case EControlZoneAction::LoopHalve: return "LoopHalve";
+        case EControlZoneAction::LoopDouble: return "LoopDouble";
+        case EControlZoneAction::LoopRoll: return "LoopRoll";
+        case EControlZoneAction::BeatjumpMinus: return "BeatjumpMinus";
+        case EControlZoneAction::BeatjumpPlus: return "BeatjumpPlus";
+        case EControlZoneAction::Slip: return "Slip";
+        case EControlZoneAction::Quantize: return "Quantize";
+        case EControlZoneAction::InstantDouble: return "InstantDouble";
+        case EControlZoneAction::LoadTrack: return "LoadTrack";
+        case EControlZoneAction::JogScratch: return "JogScratch";
+        case EControlZoneAction::JogNudge: return "JogNudge";
+        case EControlZoneAction::Trim: return "Trim";
+        case EControlZoneAction::High: return "High";
+        case EControlZoneAction::Mid: return "Mid";
+        case EControlZoneAction::Low: return "Low";
+        case EControlZoneAction::KillHigh: return "KillHigh";
+        case EControlZoneAction::KillMid: return "KillMid";
+        case EControlZoneAction::KillLow: return "KillLow";
+        case EControlZoneAction::ColorKnob: return "ColorKnob";
+        case EControlZoneAction::ColorRes: return "ColorRes";
+        case EControlZoneAction::ColorMode: return "ColorMode";
+        case EControlZoneAction::ChannelFader: return "ChannelFader";
+        case EControlZoneAction::Pfl: return "Pfl";
+        case EControlZoneAction::MasterKnob: return "MasterKnob";
+        case EControlZoneAction::CueMix: return "CueMix";
+        case EControlZoneAction::CueGain: return "CueGain";
+        case EControlZoneAction::SplitCue: return "SplitCue";
+        case EControlZoneAction::Crossfader: return "Crossfader";
+        case EControlZoneAction::CrossCurve: return "CrossCurve";
+        case EControlZoneAction::BeatFxToggle: return "BeatFxToggle";
+        case EControlZoneAction::BeatFxType: return "BeatFxType";
+        case EControlZoneAction::BeatFxTarget: return "BeatFxTarget";
+        case EControlZoneAction::BeatFxDiv: return "BeatFxDiv";
+        case EControlZoneAction::BeatFxDepth: return "BeatFxDepth";
+        case EControlZoneAction::RmxReleaseFx: return "RmxReleaseFx";
+        case EControlZoneAction::RmxXPad: return "RmxXPad";
+        default: return "None";
+        }
+    }
+
+    inline EControlZoneAction ParseControlActionName(const std::string& Name)
+    {
+        for (int32_t I = 1; I <= static_cast<int32_t>(EControlZoneAction::RmxXPad); ++I)
+        {
+            const auto A = static_cast<EControlZoneAction>(I);
+            if (Name == ControlActionName(A))
+                return A;
+        }
+        return EControlZoneAction::None;
+    }
+
+    inline const char* ControlKindName(EControlZoneKind Kind)
+    {
+        switch (Kind)
+        {
+        case EControlZoneKind::Knob: return "Knob";
+        case EControlZoneKind::VFader: return "VFader";
+        case EControlZoneKind::HFader: return "HFader";
+        case EControlZoneKind::JogScratch: return "JogScratch";
+        case EControlZoneKind::JogNudge: return "JogNudge";
+        case EControlZoneKind::Button:
+        default: return "Button";
+        }
+    }
+
+    inline EControlZoneKind ParseControlKindName(const std::string& Name)
+    {
+        if (Name == "Knob") return EControlZoneKind::Knob;
+        if (Name == "VFader") return EControlZoneKind::VFader;
+        if (Name == "HFader") return EControlZoneKind::HFader;
+        if (Name == "JogScratch") return EControlZoneKind::JogScratch;
+        if (Name == "JogNudge") return EControlZoneKind::JogNudge;
+        return EControlZoneKind::Button;
+    }
+
+    inline const char* ControlActionShortcut(EControlZoneAction Action)
+    {
+        switch (Action)
+        {
+        case EControlZoneAction::Play: return "P / SPACE";
+        case EControlZoneAction::Cue: return "C (hold)";
+        case EControlZoneAction::Sync: return "Y";
+        case EControlZoneAction::KeyLock: return "M";
+        case EControlZoneAction::TempoRange: return "Click";
+        case EControlZoneAction::TempoFader: return "Drag / Shift=Fine";
+        case EControlZoneAction::BendMinus: return ", (hold)";
+        case EControlZoneAction::BendPlus: return ". (hold)";
+        case EControlZoneAction::HotCue: return "1-8 / R-Click=Clear";
+        case EControlZoneAction::LoopIn: return "I";
+        case EControlZoneAction::LoopOut: return "J";
+        case EControlZoneAction::LoopToggle: return "L";
+        case EControlZoneAction::LoopHalve: return "[";
+        case EControlZoneAction::LoopDouble: return "]";
+        case EControlZoneAction::LoopRoll: return "R (hold)";
+        case EControlZoneAction::BeatjumpMinus: return "LEFT";
+        case EControlZoneAction::BeatjumpPlus: return "RIGHT";
+        case EControlZoneAction::Slip: return "G";
+        case EControlZoneAction::Quantize: return "U";
+        case EControlZoneAction::InstantDouble: return "D";
+        case EControlZoneAction::LoadTrack: return "Click";
+        case EControlZoneAction::JogScratch: return "Drag Platter";
+        case EControlZoneAction::JogNudge: return "Drag Rim / Wheel";
+        case EControlZoneAction::KillLow: return "Z";
+        case EControlZoneAction::KillMid: return "X";
+        case EControlZoneAction::KillHigh: return "V";
+        case EControlZoneAction::ColorKnob: return "- / = / 0";
+        case EControlZoneAction::Pfl: return "H";
+        case EControlZoneAction::BeatFxToggle: return "B";
+        case EControlZoneAction::RmxReleaseFx: return "Hold Lever";
+        case EControlZoneAction::RmxXPad: return "Hold & Slide";
+        default: return "Drag / DblClick=Reset";
+        }
+    }
 
     struct FControlZone
     {
@@ -341,6 +520,39 @@ namespace BoothConsoleMath
         OutV = V;
     }
 
+    /** Exact inverse of ApplyAxisAdjust: maps adjusted surface (U, V) back to raw top-face (RawU, RawV). */
+    inline void UnapplyAxisAdjust(const FAxisAdjust& Adjust, double U, double V, double& OutRawU, double& OutRawV)
+    {
+        if (Adjust.bFlipV)
+            V = 1.0 - V;
+        if (Adjust.bFlipU)
+            U = 1.0 - U;
+        if (Adjust.bSwapUV)
+            std::swap(U, V);
+        const double MU = std::max(0.0, std::min(0.45, Adjust.MarginU));
+        const double MV = std::max(0.0, std::min(0.45, Adjust.MarginV));
+        OutRawU = MU + U * (1.0 - 2.0 * MU);
+        OutRawV = MV + V * (1.0 - 2.0 * MV);
+    }
+
+    /** Map adjusted surface coordinates (U, V) to a 3D world point on the unit's top face (including PlaneOffsetCm). */
+    inline FVec3 SurfaceUvToWorld(const FUnitSurface& Unit, double U, double V)
+    {
+        double RawU = 0.0, RawV = 0.0;
+        UnapplyAxisAdjust(Unit.Adjust, U, V, RawU, RawV);
+        const FVec3 PlaneOrigin = Unit.Origin + Unit.Normal * Unit.Adjust.PlaneOffsetCm;
+        return PlaneOrigin + Unit.AxisU * (RawU * Unit.SizeU) + Unit.AxisV * (RawV * Unit.SizeV);
+    }
+
+    /** Compute the 4 world-space corners (TL, TR, BR, BL) of a control zone for diegetic highlight / debug projection. */
+    inline void ZoneToWorldCorners(const FUnitSurface& Unit, const FControlZone& Zone, FVec3 OutCorners[4])
+    {
+        OutCorners[0] = SurfaceUvToWorld(Unit, Zone.U0, Zone.V0);
+        OutCorners[1] = SurfaceUvToWorld(Unit, Zone.U1, Zone.V0);
+        OutCorners[2] = SurfaceUvToWorld(Unit, Zone.U1, Zone.V1);
+        OutCorners[3] = SurfaceUvToWorld(Unit, Zone.U0, Zone.V1);
+    }
+
     /** Populate canonical interactive zones for each hardware unit.
         All center-mixer, headphone-cue, crossfader-curve, and RMX controls strictly encode Deck = -1. */
     inline void PopulateDefaultZones(FUnitSurface& Surface)
@@ -426,12 +638,14 @@ namespace BoothConsoleMath
         else if (Surface.Unit == EHardwareUnit::RmxFx)
         {
             Surface.DefaultDeck = -1;
-            // RMX-1000 FX controls: STRICTLY Deck = -1
-            Surface.Zones.push_back({EControlZoneKind::Button, EControlZoneAction::BeatFxType, -1, 0, 10, 0.06, 0.12, 0.48, 0.36});
-            Surface.Zones.push_back({EControlZoneKind::Button, EControlZoneAction::BeatFxTarget, -1, 0, 10, 0.52, 0.12, 0.74, 0.36});
-            Surface.Zones.push_back({EControlZoneKind::Button, EControlZoneAction::BeatFxDiv, -1, 0, 10, 0.76, 0.12, 0.94, 0.36});
-            Surface.Zones.push_back({EControlZoneKind::Knob, EControlZoneAction::BeatFxDepth, -1, 0, 12, 0.10, 0.44, 0.48, 0.88});
-            Surface.Zones.push_back({EControlZoneKind::Button, EControlZoneAction::BeatFxToggle, -1, 0, 12, 0.54, 0.44, 0.92, 0.88});
+            // Pioneer RMX-1000 proportions: Scene FX top, X-Pad strip middle, Release FX lever bottom-right (ALL Deck = -1)
+            Surface.Zones.push_back({EControlZoneKind::Button, EControlZoneAction::BeatFxType, -1, 0, 10, 0.05, 0.10, 0.46, 0.34});
+            Surface.Zones.push_back({EControlZoneKind::Button, EControlZoneAction::BeatFxTarget, -1, 0, 10, 0.50, 0.10, 0.72, 0.34});
+            Surface.Zones.push_back({EControlZoneKind::Button, EControlZoneAction::BeatFxDiv, -1, 0, 10, 0.75, 0.10, 0.95, 0.34});
+            Surface.Zones.push_back({EControlZoneKind::HFader, EControlZoneAction::RmxXPad, -1, 0, 14, 0.08, 0.40, 0.92, 0.58});
+            Surface.Zones.push_back({EControlZoneKind::Knob, EControlZoneAction::BeatFxDepth, -1, 0, 12, 0.08, 0.64, 0.40, 0.92});
+            Surface.Zones.push_back({EControlZoneKind::Button, EControlZoneAction::BeatFxToggle, -1, 0, 12, 0.44, 0.64, 0.68, 0.92});
+            Surface.Zones.push_back({EControlZoneKind::Button, EControlZoneAction::RmxReleaseFx, -1, 0, 15, 0.72, 0.64, 0.94, 0.92});
         }
     }
 
@@ -740,4 +954,459 @@ namespace BoothConsoleMath
         Out.bValid = true;
         return Out;
     }
+
+    /** Runtime-overridable console layout table (CDJ-3000 / DJM-900NXS2 / RMX-1000) with ConsoleLayout.json support. */
+    struct FConsoleUnitLayout
+    {
+        FAxisAdjust Adjust;
+        double JogInnerRatio = 0.72;
+        std::vector<FControlZone> Zones;
+    };
+
+    struct FConsoleLayoutConfig
+    {
+        FConsoleUnitLayout Units[static_cast<int32_t>(EHardwareUnit::Count)];
+
+        static FConsoleLayoutConfig MakeDefault()
+        {
+            FConsoleLayoutConfig Cfg;
+            for (int32_t I = 0; I < static_cast<int32_t>(EHardwareUnit::Count); ++I)
+            {
+                FUnitSurface Tmp;
+                Tmp.Unit = static_cast<EHardwareUnit>(I);
+                PopulateDefaultZones(Tmp);
+                Cfg.Units[I].Adjust = {};
+                Cfg.Units[I].JogInnerRatio = 0.72;
+                Cfg.Units[I].Zones = std::move(Tmp.Zones);
+            }
+            return Cfg;
+        }
+
+        void ApplyToSurface(FUnitSurface& Surface) const
+        {
+            const int32_t Idx = static_cast<int32_t>(Surface.Unit);
+            if (Idx < 0 || Idx >= static_cast<int32_t>(EHardwareUnit::Count))
+                return;
+            Surface.Zones = Units[Idx].Zones;
+            Surface.Jog.InnerPlatterRatio = std::max(0.1, std::min(0.95, Units[Idx].JogInnerRatio));
+        }
+
+        std::string ToJson() const
+        {
+            std::string Out = "{\n  \"units\": {\n";
+            char Buf[512];
+            const int32_t Count = static_cast<int32_t>(EHardwareUnit::Count);
+            for (int32_t I = 0; I < Count; ++I)
+            {
+                const auto UnitId = static_cast<EHardwareUnit>(I);
+                const FConsoleUnitLayout& U = Units[I];
+                std::snprintf(
+                    Buf, sizeof(Buf),
+                    "    \"%s\": {\n"
+                    "      \"axis\": { \"swap_uv\": %s, \"flip_u\": %s, \"flip_v\": %s, \"plane_offset_cm\": %.4f, \"margin_u\": %.4f, \"margin_v\": %.4f },\n"
+                    "      \"jog_inner_ratio\": %.4f,\n"
+                    "      \"replace_zones\": true,\n"
+                    "      \"zones\": [\n",
+                    HardwareUnitShortName(UnitId), U.Adjust.bSwapUV ? "true" : "false",
+                    U.Adjust.bFlipU ? "true" : "false", U.Adjust.bFlipV ? "true" : "false",
+                    U.Adjust.PlaneOffsetCm, U.Adjust.MarginU, U.Adjust.MarginV, U.JogInnerRatio);
+                Out += Buf;
+                for (size_t Z = 0; Z < U.Zones.size(); ++Z)
+                {
+                    const FControlZone& C = U.Zones[Z];
+                    std::snprintf(
+                        Buf, sizeof(Buf),
+                        "        { \"action\": \"%s\", \"kind\": \"%s\", \"deck\": %d, \"arg\": %d, \"priority\": %d, \"u0\": %.4f, \"v0\": %.4f, \"u1\": %.4f, \"v1\": %.4f }%s\n",
+                        ControlActionName(C.Action), ControlKindName(C.Kind), C.Deck, C.Arg, C.Priority, C.U0, C.V0,
+                        C.U1, C.V1, (Z + 1 < U.Zones.size()) ? "," : "");
+                    Out += Buf;
+                }
+                Out += (I + 1 < Count) ? "      ]\n    },\n" : "      ]\n    }\n";
+            }
+            Out += "  }\n}\n";
+            return Out;
+        }
+
+        /** Apply a full or partial ConsoleLayout.json override atomically.
+            Malformed JSON returns false and leaves *this completely unchanged. */
+        bool ApplyJsonOverride(const std::string& Json)
+        {
+            // Minimal, dependency-free balanced-delimiter JSON validator + extractor
+            auto SkipWs = [&](size_t& P) {
+                while (P < Json.size() && (Json[P] == ' ' || Json[P] == '\t' || Json[P] == '\n' || Json[P] == '\r'))
+                    ++P;
+            };
+            auto SkipString = [&](size_t& P) -> bool {
+                if (P >= Json.size() || Json[P] != '"')
+                    return false;
+                ++P;
+                while (P < Json.size())
+                {
+                    if (Json[P] == '\\')
+                    {
+                        P += 2;
+                        continue;
+                    }
+                    if (Json[P] == '"')
+                    {
+                        ++P;
+                        return true;
+                    }
+                    ++P;
+                }
+                return false;
+            };
+            auto MatchBlock = [&](size_t Start, char OpenCh, char CloseCh, size_t& OutEnd) -> bool {
+                if (Start >= Json.size() || Json[Start] != OpenCh)
+                    return false;
+                int32_t Depth = 0;
+                size_t P = Start;
+                while (P < Json.size())
+                {
+                    if (Json[P] == '"')
+                    {
+                        if (!SkipString(P))
+                            return false;
+                        continue;
+                    }
+                    if (Json[P] == OpenCh)
+                        ++Depth;
+                    else if (Json[P] == CloseCh)
+                    {
+                        --Depth;
+                        if (Depth == 0)
+                        {
+                            OutEnd = P;
+                            return true;
+                        }
+                    }
+                    ++P;
+                }
+                return false;
+            };
+
+            size_t RootStart = 0;
+            SkipWs(RootStart);
+            size_t RootEnd = 0;
+            if (!MatchBlock(RootStart, '{', '}', RootEnd))
+                return false;
+            size_t AfterRoot = RootEnd + 1;
+            SkipWs(AfterRoot);
+            if (AfterRoot != Json.size())
+                return false;
+
+            auto FindKeyInObject = [&](size_t ObjStart, size_t ObjEnd, const char* Key, size_t& ValStart) -> bool {
+                size_t P = ObjStart + 1;
+                while (P < ObjEnd)
+                {
+                    SkipWs(P);
+                    if (P >= ObjEnd || Json[P] == '}')
+                        return false;
+                    if (Json[P] == ',')
+                    {
+                        ++P;
+                        continue;
+                    }
+                    if (Json[P] != '"')
+                        return false;
+                    const size_t KStart = P + 1;
+                    if (!SkipString(P))
+                        return false;
+                    const std::string FoundKey = Json.substr(KStart, (P - 1) - KStart);
+                    SkipWs(P);
+                    if (P >= ObjEnd || Json[P] != ':')
+                        return false;
+                    ++P;
+                    SkipWs(P);
+                    if (P >= ObjEnd)
+                        return false;
+                    const size_t VStart = P;
+                    size_t VEnd = P;
+                    if (Json[P] == '{')
+                    {
+                        if (!MatchBlock(P, '{', '}', VEnd))
+                            return false;
+                        P = VEnd + 1;
+                    }
+                    else if (Json[P] == '[')
+                    {
+                        if (!MatchBlock(P, '[', ']', VEnd))
+                            return false;
+                        P = VEnd + 1;
+                    }
+                    else if (Json[P] == '"')
+                    {
+                        if (!SkipString(P))
+                            return false;
+                    }
+                    else
+                    {
+                        while (P < ObjEnd && Json[P] != ',' && Json[P] != '}' && Json[P] != ']')
+                            ++P;
+                    }
+                    if (FoundKey == Key)
+                    {
+                        ValStart = VStart;
+                        return true;
+                    }
+                }
+                return false;
+            };
+
+            auto ReadScalar = [&](size_t ValStart, size_t Limit, std::string& Out) -> bool {
+                if (ValStart >= Limit)
+                    return false;
+                if (Json[ValStart] == '"')
+                {
+                    size_t P = ValStart;
+                    if (!SkipString(P) || P > Limit + 1)
+                        return false;
+                    Out = Json.substr(ValStart + 1, (P - 1) - (ValStart + 1));
+                    return true;
+                }
+                size_t End = ValStart;
+                while (End < Limit && Json[End] != ',' && Json[End] != '}' && Json[End] != ']' && Json[End] != '\n' &&
+                       Json[End] != '\r')
+                    ++End;
+                Out = Json.substr(ValStart, End - ValStart);
+                while (!Out.empty() && (Out.back() == ' ' || Out.back() == '\t'))
+                    Out.pop_back();
+                return !Out.empty();
+            };
+
+            auto ParseBool = [](const std::string& S, bool& Out) -> bool {
+                if (S == "true" || S == "1") { Out = true; return true; }
+                if (S == "false" || S == "0") { Out = false; return true; }
+                return false;
+            };
+            auto ParseDouble = [](const std::string& S, double& Out) -> bool {
+                char* EndPtr = nullptr;
+                const double Val = std::strtod(S.c_str(), &EndPtr);
+                if (!EndPtr || *EndPtr != '\0' || !std::isfinite(Val))
+                    return false;
+                Out = Val;
+                return true;
+            };
+            auto ParseInt = [](const std::string& S, int32_t& Out) -> bool {
+                char* EndPtr = nullptr;
+                const long Val = std::strtol(S.c_str(), &EndPtr, 10);
+                if (!EndPtr || *EndPtr != '\0')
+                    return false;
+                Out = static_cast<int32_t>(Val);
+                return true;
+            };
+
+            size_t UnitsVal = 0;
+            if (!FindKeyInObject(RootStart, RootEnd, "units", UnitsVal))
+                return false;
+            size_t UnitsEnd = 0;
+            if (!MatchBlock(UnitsVal, '{', '}', UnitsEnd))
+                return false;
+
+            FConsoleLayoutConfig Next = *this;
+            const int32_t UnitCount = static_cast<int32_t>(EHardwareUnit::Count);
+            for (int32_t I = 0; I < UnitCount; ++I)
+            {
+                const auto UnitId = static_cast<EHardwareUnit>(I);
+                size_t UnitObj = 0;
+                if (!FindKeyInObject(UnitsVal, UnitsEnd, HardwareUnitShortName(UnitId), UnitObj))
+                    continue;
+                size_t UnitEnd = 0;
+                if (!MatchBlock(UnitObj, '{', '}', UnitEnd))
+                    return false;
+
+                FConsoleUnitLayout& Dest = Next.Units[I];
+                size_t AxisObj = 0;
+                if (FindKeyInObject(UnitObj, UnitEnd, "axis", AxisObj))
+                {
+                    size_t AxisEnd = 0;
+                    if (!MatchBlock(AxisObj, '{', '}', AxisEnd))
+                        return false;
+                    size_t VPos = 0;
+                    std::string S;
+                    if (FindKeyInObject(AxisObj, AxisEnd, "swap_uv", VPos) && ReadScalar(VPos, AxisEnd, S))
+                        if (!ParseBool(S, Dest.Adjust.bSwapUV)) return false;
+                    if (FindKeyInObject(AxisObj, AxisEnd, "flip_u", VPos) && ReadScalar(VPos, AxisEnd, S))
+                        if (!ParseBool(S, Dest.Adjust.bFlipU)) return false;
+                    if (FindKeyInObject(AxisObj, AxisEnd, "flip_v", VPos) && ReadScalar(VPos, AxisEnd, S))
+                        if (!ParseBool(S, Dest.Adjust.bFlipV)) return false;
+                    if (FindKeyInObject(AxisObj, AxisEnd, "plane_offset_cm", VPos) && ReadScalar(VPos, AxisEnd, S))
+                        if (!ParseDouble(S, Dest.Adjust.PlaneOffsetCm)) return false;
+                    if (FindKeyInObject(AxisObj, AxisEnd, "margin_u", VPos) && ReadScalar(VPos, AxisEnd, S))
+                    {
+                        if (!ParseDouble(S, Dest.Adjust.MarginU)) return false;
+                        Dest.Adjust.MarginU = std::max(0.0, std::min(0.45, Dest.Adjust.MarginU));
+                    }
+                    if (FindKeyInObject(AxisObj, AxisEnd, "margin_v", VPos) && ReadScalar(VPos, AxisEnd, S))
+                    {
+                        if (!ParseDouble(S, Dest.Adjust.MarginV)) return false;
+                        Dest.Adjust.MarginV = std::max(0.0, std::min(0.45, Dest.Adjust.MarginV));
+                    }
+                }
+
+                size_t JogPos = 0;
+                if (FindKeyInObject(UnitObj, UnitEnd, "jog_inner_ratio", JogPos))
+                {
+                    std::string S;
+                    double R = 0.72;
+                    if (!ReadScalar(JogPos, UnitEnd, S) || !ParseDouble(S, R))
+                        return false;
+                    Dest.JogInnerRatio = std::max(0.1, std::min(0.95, R));
+                }
+
+                bool bReplaceZones = false;
+                size_t RepPos = 0;
+                if (FindKeyInObject(UnitObj, UnitEnd, "replace_zones", RepPos))
+                {
+                    std::string S;
+                    if (!ReadScalar(RepPos, UnitEnd, S) || !ParseBool(S, bReplaceZones))
+                        return false;
+                }
+
+                size_t ZonesArr = 0;
+                if (FindKeyInObject(UnitObj, UnitEnd, "zones", ZonesArr))
+                {
+                    size_t ZonesEnd = 0;
+                    if (!MatchBlock(ZonesArr, '[', ']', ZonesEnd))
+                        return false;
+                    if (bReplaceZones)
+                        Dest.Zones.clear();
+                    size_t P = ZonesArr + 1;
+                    while (P < ZonesEnd)
+                    {
+                        SkipWs(P);
+                        if (P >= ZonesEnd || Json[P] == ']')
+                            break;
+                        if (Json[P] == ',')
+                        {
+                            ++P;
+                            continue;
+                        }
+                        size_t ZEnd = 0;
+                        if (!MatchBlock(P, '{', '}', ZEnd))
+                            return false;
+
+                        FControlZone Z;
+                        size_t VP = 0;
+                        std::string S;
+                        if (!FindKeyInObject(P, ZEnd, "action", VP) || !ReadScalar(VP, ZEnd, S))
+                            return false;
+                        Z.Action = ParseControlActionName(S);
+                        if (Z.Action == EControlZoneAction::None)
+                            return false;
+                        if (FindKeyInObject(P, ZEnd, "kind", VP) && ReadScalar(VP, ZEnd, S))
+                            Z.Kind = ParseControlKindName(S);
+                        if (FindKeyInObject(P, ZEnd, "deck", VP) && ReadScalar(VP, ZEnd, S))
+                            if (!ParseInt(S, Z.Deck)) return false;
+                        if (FindKeyInObject(P, ZEnd, "arg", VP) && ReadScalar(VP, ZEnd, S))
+                            if (!ParseInt(S, Z.Arg)) return false;
+                        if (FindKeyInObject(P, ZEnd, "priority", VP) && ReadScalar(VP, ZEnd, S))
+                            if (!ParseInt(S, Z.Priority)) return false;
+                        if (FindKeyInObject(P, ZEnd, "u0", VP) && ReadScalar(VP, ZEnd, S))
+                            if (!ParseDouble(S, Z.U0)) return false;
+                        if (FindKeyInObject(P, ZEnd, "v0", VP) && ReadScalar(VP, ZEnd, S))
+                            if (!ParseDouble(S, Z.V0)) return false;
+                        if (FindKeyInObject(P, ZEnd, "u1", VP) && ReadScalar(VP, ZEnd, S))
+                            if (!ParseDouble(S, Z.U1)) return false;
+                        if (FindKeyInObject(P, ZEnd, "v1", VP) && ReadScalar(VP, ZEnd, S))
+                            if (!ParseDouble(S, Z.V1)) return false;
+
+                        // Enforce Deck = -1 invariant on all shared center/cue/crossfader/RMX controls
+                        if (IsSharedControlAction(Z.Action))
+                            Z.Deck = -1;
+                        Z.U0 = std::max(0.0, std::min(1.0, Z.U0));
+                        Z.V0 = std::max(0.0, std::min(1.0, Z.V0));
+                        Z.U1 = std::max(Z.U0, std::min(1.0, Z.U1));
+                        Z.V1 = std::max(Z.V0, std::min(1.0, Z.V1));
+
+                        if (bReplaceZones)
+                        {
+                            Dest.Zones.push_back(Z);
+                        }
+                        else
+                        {
+                            bool bUpdated = false;
+                            for (FControlZone& Existing : Dest.Zones)
+                            {
+                                if (Existing.Action == Z.Action && Existing.Deck == Z.Deck && Existing.Arg == Z.Arg)
+                                {
+                                    Existing = Z;
+                                    bUpdated = true;
+                                    break;
+                                }
+                            }
+                            if (!bUpdated)
+                                Dest.Zones.push_back(Z);
+                        }
+                        P = ZEnd + 1;
+                    }
+                }
+            }
+
+            *this = std::move(Next);
+            return true;
+        }
+    };
+
+    /** Pure hold-release state machine shared by 2D/3D console interactions and offline unit tests. */
+    struct FConsoleHoldState
+    {
+        bool bHoldCue = false;
+        int32_t HoldCueDeck = 0;
+        bool bHoldRoll = false;
+        int32_t HoldRollDeck = 0;
+        float HoldRollBeats = 0.5f;
+        bool bHoldBend = false;
+        int32_t HoldBendDeck = 0;
+        bool bHoldJogTop = false;
+        int32_t HoldJogDeck = 0;
+        bool bHoldRmxReleaseFx = false;
+        int32_t SavedFxType = 0;
+        bool bSavedFxWasOn = false;
+        bool bHoldRmxXPad = false;
+        bool bDragging = false;
+
+        bool HasAnyHold() const
+        {
+            return bHoldCue || bHoldRoll || bHoldBend || bHoldJogTop || bHoldRmxReleaseFx || bHoldRmxXPad || bDragging;
+        }
+
+        template <typename OnCueFn, typename OnRollFn, typename OnBendFn, typename OnJogFn, typename OnRmxRelFn,
+                  typename OnRmxPadFn>
+        void ReleaseAll(OnCueFn&& OnCueRelease, OnRollFn&& OnRollRelease, OnBendFn&& OnBendRelease,
+                        OnJogFn&& OnJogRelease, OnRmxRelFn&& OnRmxReleaseFxEnd, OnRmxPadFn&& OnRmxXPadEnd)
+        {
+            if (bHoldCue)
+            {
+                bHoldCue = false;
+                OnCueRelease(HoldCueDeck);
+            }
+            if (bHoldRoll)
+            {
+                bHoldRoll = false;
+                OnRollRelease(HoldRollDeck, HoldRollBeats);
+            }
+            if (bHoldBend)
+            {
+                bHoldBend = false;
+                OnBendRelease(HoldBendDeck);
+            }
+            if (bHoldJogTop)
+            {
+                bHoldJogTop = false;
+                OnJogRelease(HoldJogDeck);
+            }
+            if (bHoldRmxReleaseFx)
+            {
+                bHoldRmxReleaseFx = false;
+                OnRmxReleaseFxEnd(SavedFxType, bSavedFxWasOn);
+            }
+            if (bHoldRmxXPad)
+            {
+                bHoldRmxXPad = false;
+                OnRmxXPadEnd(bSavedFxWasOn);
+            }
+            bDragging = false;
+        }
+    };
 }

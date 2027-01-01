@@ -937,6 +937,151 @@ static void TestConsoleSpatialRaycastAndRigs()
     }
 }
 
+static void TestConsoleLayoutJsonAndHoldStateMachine()
+{
+    using namespace BoothConsoleMath;
+
+    // 1. Full JSON round-trip (default -> ToJson -> ApplyJsonOverride on blank/modified config)
+    const FConsoleLayoutConfig DefaultCfg = FConsoleLayoutConfig::MakeDefault();
+    const std::string FullJson = DefaultCfg.ToJson();
+    FConsoleLayoutConfig RoundTrip;
+    Expect(RoundTrip.ApplyJsonOverride(FullJson), "full ConsoleLayout.json must parse cleanly");
+    for (int32_t I = 0; I < static_cast<int32_t>(EHardwareUnit::Count); ++I)
+    {
+        Expect(RoundTrip.Units[I].Zones.size() == DefaultCfg.Units[I].Zones.size(),
+               "round-trip must preserve zone count per unit");
+        Expect(std::abs(RoundTrip.Units[I].JogInnerRatio - DefaultCfg.Units[I].JogInnerRatio) < 1e-4,
+               "round-trip must preserve jog_inner_ratio");
+    }
+
+    // 2. Partial JSON override (only nudges P2 axis + Play rect + RMX deck coercion; preserves all other units/zones)
+    FConsoleLayoutConfig Partial = FConsoleLayoutConfig::MakeDefault();
+    const size_t OrigP2Zones = Partial.Units[static_cast<int32_t>(EHardwareUnit::LeftCdj)].Zones.size();
+    const size_t OrigMixerZones = Partial.Units[static_cast<int32_t>(EHardwareUnit::CenterMixer)].Zones.size();
+    const std::string PartialJson = R"({
+      "units": {
+        "P2": {
+          "axis": { "flip_v": true, "plane_offset_cm": 1.25, "margin_u": 0.05 },
+          "jog_inner_ratio": 0.65,
+          "zones": [
+            { "action": "Play", "kind": "Button", "deck": 0, "arg": 0, "priority": 15, "u0": 0.06, "v0": 0.82, "u1": 0.24, "v1": 0.95 }
+          ]
+        },
+        "RMX": {
+          "zones": [
+            { "action": "RmxReleaseFx", "kind": "Button", "deck": 1, "arg": 0, "priority": 15, "u0": 0.70, "v0": 0.60, "u1": 0.95, "v1": 0.94 }
+          ]
+        }
+      }
+    })";
+    Expect(Partial.ApplyJsonOverride(PartialJson), "partial ConsoleLayout.json override must succeed");
+    const auto& P2 = Partial.Units[static_cast<int32_t>(EHardwareUnit::LeftCdj)];
+    Expect(P2.Adjust.bFlipV && !P2.Adjust.bFlipU && !P2.Adjust.bSwapUV, "partial axis override must only set flip_v");
+    Expect(std::abs(P2.Adjust.PlaneOffsetCm - 1.25) < 1e-4 && std::abs(P2.Adjust.MarginU - 0.05) < 1e-4,
+           "partial axis override must apply plane_offset_cm and margin_u");
+    Expect(std::abs(P2.JogInnerRatio - 0.65) < 1e-4, "partial jog_inner_ratio override");
+    Expect(P2.Zones.size() == OrigP2Zones, "partial zone update must preserve all untouched P2 zones");
+    Expect(Partial.Units[static_cast<int32_t>(EHardwareUnit::CenterMixer)].Zones.size() == OrigMixerZones,
+           "partial override must preserve untouched CenterMixer unit");
+
+    bool bFoundUpdatedPlay = false;
+    for (const FControlZone& Z : P2.Zones)
+        if (Z.Action == EControlZoneAction::Play && Z.Deck == 0)
+        {
+            bFoundUpdatedPlay = (std::abs(Z.U0 - 0.06) < 1e-4 && std::abs(Z.V1 - 0.95) < 1e-4);
+            break;
+        }
+    Expect(bFoundUpdatedPlay, "partial zone override must update Play rect coordinates");
+
+    // Verify Deck = -1 enforcement even when JSON attempts deck: 1 on shared RMX Release FX control
+    bool bCheckedRmxCoercion = false;
+    for (const FControlZone& Z : Partial.Units[static_cast<int32_t>(EHardwareUnit::RmxFx)].Zones)
+        if (Z.Action == EControlZoneAction::RmxReleaseFx)
+        {
+            Expect(Z.Deck == -1, "shared RmxReleaseFx must enforce Deck = -1 even if JSON passes deck=1");
+            bCheckedRmxCoercion = true;
+        }
+    Expect(bCheckedRmxCoercion, "RmxReleaseFx zone must exist on RMX unit");
+
+    // 3. Malformed JSON graceful fallback (returns false and leaves existing config untouched)
+    const char* BadJsons[] = {
+        "",
+        "not json at all",
+        "{ \"units\": { \"P2\": { \"axis\": { \"flip_v\": true }", // unbalanced braces
+        "{ \"units\": { \"P2\": { \"axis\": { \"plane_offset_cm\": \"NaN_bad\" } } } }",
+        "{ \"units\": { \"P2\": { \"zones\": [ { \"action\": \"BogusControlName\", \"u0\": 0.1 } ] } } }",
+        "{ \"units\": {} } trailing_garbage",
+    };
+    for (const char* Bad : BadJsons)
+    {
+        FConsoleLayoutConfig Copy = Partial;
+        Expect(!Copy.ApplyJsonOverride(Bad), "malformed ConsoleLayout.json must return false");
+        Expect(Copy.Units[static_cast<int32_t>(EHardwareUnit::LeftCdj)].Adjust.bFlipV == P2.Adjust.bFlipV &&
+                   Copy.Units[static_cast<int32_t>(EHardwareUnit::LeftCdj)].Zones.size() == OrigP2Zones,
+               "malformed JSON must leave existing layout completely intact");
+    }
+
+    // 4. SurfaceUvToWorld <-> IntersectTopFace exact inverse round-trip under swap + flip + margin + offset
+    {
+        const FBoothFrame Frame = BuildBoothFrame(true, {28.0, -48.0, 100.0}, true, {28.0, 48.0, 100.0}, false, {});
+        FVec3 Corners[8];
+        const FVec3 Axes[3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
+        FBox3 Box;
+        Box.Expand({8.0, -64.0, 92.0});
+        Box.Expand({48.0, -32.0, 108.0});
+        Box.GetCorners(Corners);
+        FAxisAdjust Adj{true, true, true, 1.75, 0.08, 0.12};
+        const FUnitSurface Surf = BuildUnitSurfaceFromCorners(EHardwareUnit::LeftCdj, Corners, Axes, Frame, Adj);
+        const FVec3 Pt = SurfaceUvToWorld(Surf, 0.37, 0.81);
+        double HitU = 0.0, HitV = 0.0, HitT = 0.0;
+        FVec3 WorldHit;
+        Expect(IntersectTopFace(Surf, Pt + FVec3{0.0, 0.0, 40.0}, {0.0, 0.0, -1.0}, HitU, HitV, WorldHit, HitT),
+               "ray toward SurfaceUvToWorld point must hit");
+        Expect(std::abs(HitU - 0.37) < 1e-6 && std::abs(HitV - 0.81) < 1e-6,
+               "SurfaceUvToWorld must be the exact inverse of ApplyAxisAdjust under swap+flip+margin+offset");
+    }
+
+    // 5. FConsoleHoldState & Deck = -1 hold-release state machine (CUE, Loop Roll, Bend, Jog Top, RMX Release/X-Pad)
+    {
+        FConsoleHoldState Holds;
+        int32_t ActiveDeck = 1;
+        ApplyDeckSelection(ActiveDeck, -1); // RMX / Center control
+        Expect(ActiveDeck == 1, "Deck = -1 must never change ActiveDeck");
+
+        Holds.bHoldCue = true;
+        Holds.HoldCueDeck = 0;
+        Holds.bHoldRoll = true;
+        Holds.HoldRollDeck = 1;
+        Holds.HoldRollBeats = 0.5f;
+        Holds.bHoldBend = true;
+        Holds.HoldBendDeck = 1;
+        Holds.bHoldJogTop = true;
+        Holds.HoldJogDeck = 0;
+        Holds.bHoldRmxReleaseFx = true;
+        Holds.SavedFxType = 3;
+        Holds.bSavedFxWasOn = false;
+        Holds.bHoldRmxXPad = true;
+        Holds.bDragging = true;
+        Expect(Holds.HasAnyHold(), "active holds must report HasAnyHold() == true");
+
+        int32_t CueRel = -1, RollRel = -1, BendRel = -1, JogRel = -1, RestoredFxType = -1;
+        float RollBeatsRel = 0.f;
+        bool bRelFxCalled = false, bXPadCalled = false;
+        Holds.ReleaseAll(
+            [&](int32_t D) { CueRel = D; },
+            [&](int32_t D, float B) { RollRel = D; RollBeatsRel = B; },
+            [&](int32_t D) { BendRel = D; },
+            [&](int32_t D) { JogRel = D; },
+            [&](int32_t T, bool) { RestoredFxType = T; bRelFxCalled = true; },
+            [&](bool) { bXPadCalled = true; });
+
+        Expect(!Holds.HasAnyHold(), "ReleaseAll must clear every hold and drag flag");
+        Expect(CueRel == 0 && RollRel == 1 && std::abs(RollBeatsRel - 0.5f) < 1e-5f && BendRel == 1 && JogRel == 0 &&
+                   bRelFxCalled && RestoredFxType == 3 && bXPadCalled,
+               "ReleaseAll must invoke every active hold release callback with exact state");
+    }
+}
+
 int main()
 {
     TestSettings();
@@ -949,5 +1094,6 @@ int main()
     TestRingBuffers();
     TestProducerGateAndDualRouting();
     TestConsoleSpatialRaycastAndRigs();
+    TestConsoleLayoutJsonAndHoldStateMachine();
     return 0;
 }

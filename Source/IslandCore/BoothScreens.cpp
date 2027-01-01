@@ -7,6 +7,7 @@
 #include "BoothFxRack.h"
 #include "BoothMenu.h"
 #include "BoothSettings.h"
+#include "BoothShots.h"
 #include "IslandCore.h"
 #include "Async/Async.h"
 #include "CanvasItem.h"
@@ -431,7 +432,7 @@ void ABoothScreens::BeginPlay()
             HardwareUnits[HardwareIdx].JogWheelMesh = C;
         }
     }
-    RebuildConsoleSurfaces();
+    ReloadConsoleLayout();
     UE_LOG(LogBooth, Display, TEXT("Deck hints left %d right %d mixer %d rmx %d"), int32(PlayerAnchor[0].IsSet()),
            int32(PlayerAnchor[1].IsSet()), int32(MixerEdge.IsSet()),
            int32(HardwareUnits[static_cast<int32>(BoothConsoleMath::EHardwareUnit::RmxFx)].bValid));
@@ -1094,6 +1095,7 @@ void ABoothScreens::RebuildConsoleSurfaces()
         };
         H.Surface = BuildUnitSurfaceFromCorners(static_cast<EHardwareUnit>(I), Corners, Axes, ConsoleFrame,
                                                 HardwareAdjust[I]);
+        ConsoleLayout.ApplyToSurface(H.Surface);
 
         // Anchor CDJ 2-zone jog wheel directly to F.Wheel's actual world component bounds
         if (UStaticMeshComponent* WheelComp = H.JogWheelMesh.Get())
@@ -1109,7 +1111,7 @@ void ABoothScreens::RebuildConsoleSurfaces()
                         : WheelComp->GetComponentTransform();
                 FVec3 WheelCorners[8];
                 GetTransformedLocalCorners(WheelXform, WheelMesh->GetBoundingBox(), WheelCorners);
-                AttachJogWheelAnchor(H.Surface, WheelCorners);
+                AttachJogWheelAnchor(H.Surface, WheelCorners, ConsoleLayout.Units[I].JogInnerRatio);
             }
         }
 
@@ -1180,4 +1182,121 @@ static FAutoConsoleCommandWithWorldAndArgs GConsoleAxisCmd(
         Sc->RebuildConsoleSurfaces();
         UE_LOG(LogBooth, Display, TEXT("ConsoleAxis[%d]: swap=%d flipU=%d flipV=%d off=%.2f mU=%.3f mV=%.3f"), Idx,
                int32(A.bSwapUV), int32(A.bFlipU), int32(A.bFlipV), A.PlaneOffsetCm, A.MarginU, A.MarginV);
+    }));
+
+FString ABoothScreens::ConsoleLayoutFilePath()
+{
+    const FString SavedPath = FPaths::ProjectSavedDir() / TEXT("Config/ConsoleLayout.json");
+    if (FPaths::FileExists(SavedPath))
+        return SavedPath;
+    const FString UserPath = ABoothDeck::MusicSettingsDir() / TEXT("ConsoleLayout.json");
+    if (FPaths::FileExists(UserPath))
+        return UserPath;
+    return SavedPath;
+}
+
+bool ABoothScreens::ReloadConsoleLayout(FString* OutSourcePath)
+{
+    using namespace BoothConsoleMath;
+    ConsoleLayout = FConsoleLayoutConfig::MakeDefault();
+    const FString Path = ConsoleLayoutFilePath();
+    bool bLoadedOverride = false;
+    FString Raw;
+    if (FPaths::FileExists(Path) && FFileHelper::LoadFileToString(Raw, *Path))
+    {
+        const std::string StdJson = TCHAR_TO_UTF8(*Raw);
+        if (ConsoleLayout.ApplyJsonOverride(StdJson))
+        {
+            bLoadedOverride = true;
+            if (OutSourcePath)
+                *OutSourcePath = Path;
+            UE_LOG(LogBooth, Display, TEXT("ConsoleLayout loaded from %s"), *Path);
+        }
+        else
+        {
+            UE_LOG(LogBooth, Warning, TEXT("ConsoleLayout %s was malformed; keeping built-in defaults"), *Path);
+        }
+    }
+    for (int32 I = 0; I < static_cast<int32>(EHardwareUnit::Count); ++I)
+        HardwareAdjust[I] = ConsoleLayout.Units[I].Adjust;
+    RebuildConsoleSurfaces();
+    return bLoadedOverride;
+}
+
+bool ABoothScreens::HasValid3DConsole() const
+{
+    using namespace BoothConsoleMath;
+    auto ValidUnit = [&](EHardwareUnit U) {
+        const FUnitSurface* S = GetUnitSurface(U);
+        return S && S->bValid && S->SizeU > 5.0 && S->SizeV > 5.0;
+    };
+    return ValidUnit(EHardwareUnit::LeftCdj) && ValidUnit(EHardwareUnit::RightCdj) &&
+           ValidUnit(EHardwareUnit::CenterMixer);
+}
+
+void ABoothScreens::LogHardwareLayout() const
+{
+    using namespace BoothConsoleMath;
+    UE_LOG(LogBooth, Display,
+           TEXT("Booth.ConsoleLog Frame: Right=(%.3f,%.3f,%.3f) Front=(%.3f,%.3f,%.3f) Up=(%.3f,%.3f,%.3f) Derived=%d Union=[%s .. %s]"),
+           ConsoleFrame.Right.X, ConsoleFrame.Right.Y, ConsoleFrame.Right.Z, ConsoleFrame.Front.X, ConsoleFrame.Front.Y,
+           ConsoleFrame.Front.Z, ConsoleFrame.Up.X, ConsoleFrame.Up.Y, ConsoleFrame.Up.Z,
+           int32(ConsoleFrame.bDerivedFromDecks), *ConsoleUnionBounds.Min.ToString(),
+           *ConsoleUnionBounds.Max.ToString());
+    for (int32 I = 0; I < static_cast<int32>(EHardwareUnit::Count); ++I)
+    {
+        const FBoothHardwareUnit& H = HardwareUnits[I];
+        const auto UnitId = static_cast<EHardwareUnit>(I);
+        if (!H.bValid)
+        {
+            UE_LOG(LogBooth, Display, TEXT("  [%d %s] NOT PRESENT"), I, UTF8_TO_TCHAR(HardwareUnitShortName(UnitId)));
+            continue;
+        }
+        const FVector Loc = H.WorldTransform.GetLocation();
+        const FRotator Rot = H.WorldTransform.Rotator();
+        const FVector Scl = H.WorldTransform.GetScale3D();
+        UE_LOG(LogBooth, Display,
+               TEXT("  [%d %s] Xform Loc=(%.2f,%.2f,%.2f) Rot=(P=%.1f,Y=%.1f,R=%.1f) Scl=(%.3f,%.3f,%.3f) | Local=[%s..%s] | World=[%s..%s]"),
+               I, UTF8_TO_TCHAR(HardwareUnitShortName(UnitId)), Loc.X, Loc.Y, Loc.Z, Rot.Pitch, Rot.Yaw, Rot.Roll,
+               Scl.X, Scl.Y, Scl.Z, *H.LocalBounds.Min.ToString(), *H.LocalBounds.Max.ToString(),
+               *H.WorldBounds.Min.ToString(), *H.WorldBounds.Max.ToString());
+        UE_LOG(LogBooth, Display,
+               TEXT("         Surface Origin=(%.2f,%.2f,%.2f) Size=(%.2f x %.2f cm) Normal=(%.3f,%.3f,%.3f) Zones=%d | Jog=%d Center=(%.2f,%.2f,%.2f) R=%.2fcm UV=(%.3f,%.3f)"),
+               H.Surface.Origin.X, H.Surface.Origin.Y, H.Surface.Origin.Z, H.Surface.SizeU, H.Surface.SizeV,
+               H.Surface.Normal.X, H.Surface.Normal.Y, H.Surface.Normal.Z, int32(H.Surface.Zones.size()),
+               int32(H.Surface.Jog.bValid), H.Surface.Jog.WorldCenter.X, H.Surface.Jog.WorldCenter.Y,
+               H.Surface.Jog.WorldCenter.Z, H.Surface.Jog.WorldRadiusCm, H.Surface.Jog.CenterU, H.Surface.Jog.CenterV);
+    }
+}
+
+static FAutoConsoleCommandWithWorldAndArgs GConsoleReloadCmd(
+    TEXT("Booth.ConsoleReload"),
+    TEXT("Reload ConsoleLayout.json (pass 'dump' to write current layout template to Saved/Config/ConsoleLayout.json)"),
+    FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World) {
+        ABoothScreens* Sc = ABoothScreens::Get(World);
+        if (!Sc)
+            return;
+        if (Args.Num() > 0 && Args[0].Equals(TEXT("dump"), ESearchCase::IgnoreCase))
+        {
+            const FString Dest = FPaths::ProjectSavedDir() / TEXT("Config/ConsoleLayout.json");
+            const std::string Json = Sc->ConsoleLayout.ToJson();
+            FFileHelper::SaveStringToFile(UTF8_TO_TCHAR(Json.c_str()), *Dest,
+                                          FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM);
+            UE_LOG(LogBooth, Display, TEXT("ConsoleLayout template written to %s"), *Dest);
+            ABoothHud::Tell(FString::Printf(TEXT("Wrote %s"), *Dest), 3.f);
+            return;
+        }
+        FString Source;
+        const bool bOk = Sc->ReloadConsoleLayout(&Source);
+        ABoothHud::Tell(bOk ? FString::Printf(TEXT("Reloaded %s"), *FPaths::GetCleanFilename(Source))
+                            : TEXT("ConsoleLayout: using built-in defaults"),
+                        2.5f);
+    }));
+
+static FAutoConsoleCommandWithWorld GConsoleLogCmd(
+    TEXT("Booth.ConsoleLog"),
+    TEXT("Dump every captured 3D booth unit's FTransform, local/world FBox, surface basis, and F.Wheel bounds"),
+    FConsoleCommandWithWorldDelegate::CreateLambda([](UWorld* World) {
+        if (const ABoothScreens* Sc = ABoothScreens::Get(World))
+            Sc->LogHardwareLayout();
     }));
